@@ -1,0 +1,693 @@
+const $ = id => document.getElementById(id);
+const CARD = {
+  push: { name: '追加需求', desc: '指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减；加急交办后那张 -2；每顺位限用一次' },
+  shield: { name: '风险兜底', desc: '受击时可主动响应，抵消本次追加需求' },
+  heal: { name: '资源补位', desc: '自身缓冲 +1' },
+  equip: { name: '配备', desc: '进入在册配备后持续生效' },
+  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1' },
+  steal: { name: '临时调用', desc: '指定对象，顺走一张待处置卡或一件在册配备' },
+  duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
+  teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备' },
+  budget: { name: '预算追加', desc: '自己补查两条待处置卡（受上限约束）' },
+  rebut: { name: '复核驳回', desc: '任意锦囊生效前打出，抵消其本次效果' },
+  retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（上限 3）' },
+  expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1' },
+  incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' }
+};
+const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident'];
+let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
+let state = null;
+let selected = null;
+let es = null;
+let hb = null;
+let titles = { neutral: '迭代风险评审 / 处置队列', disguise: '研发效能周报 · 2026-W48 | 内部看板' };
+let botBadge = '自动补齐';
+let stateRecvAt = 0;
+let ROLES = {}, EQUIPS = {}, GAME = {};
+const UI_TEXT = {
+  roleLabel: '工位职能 · 全体可见',
+  equipKind: '配备', equipHead: '在册配备', equipEmpty: '未配备',
+  equipTerm: '进入配备后持续生效 · 被替换或撤下前保留',
+  equipDefaultNote: '持续生效',
+  funcKind: '功能',
+  dutyLabel: '工位职能意向', dutyChoose: '由批次安排',
+  dutyHint: '可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。',
+  dutyMine: '我的意向', unequipLabel: '撤下',
+  scopeLabel: '调用范围', scopeAny: '随机', scopeHand: '待处置卡', scopeEquip: '在册配备',
+  endTurnLabel: '结束当前顺位',
+  leaveLabel: '离开本批', returnNowLabel: '立即返回',
+  // 受击响应：与 config.json 的 TEXT.response 整组 1:1 覆盖（四条日志由服务端拼好，前端不读）
+  // 秒数模板 seconds 住在 config，单位字样在 index.html 的静态标签里，这里只填数字，源码不留第二份
+  response: {
+    title: '追加需求待响应',
+    duelTitle: '需求探讨待应战',
+    rebutTitle: '锦囊待结算',
+    prompt: '{a} 对你提交追加需求，本次将扣减 {dmg} 点缓冲。是否使用风险兜底？',
+    guardHint: '本次加急通道可直接挡下，使用兜底会额外消耗一张',
+    waiting: '已向 {t} 提交追加需求，等待对方响应',
+    watching: '{a} 向 {t} 提交追加需求，等待响应',
+    use: '使用风险兜底',
+    skip: '放弃本次',
+    duelAsk: '轮到你应战，出追加需求或认输',
+    duelCard: '打出追加需求',
+    duelYield: '认输，缓冲 -1',
+    rebutAsk: '有锦囊待结算，是否驳回',
+    rebutUse: '复核驳回',
+    rebutPass: '不作处理',
+    rebutWait: '有锦囊待结算，等待回复'
+  }
+};
+// 大厅新增文案集中在此，config.json 的 TEXT.bots 可整组覆盖（页面不引入游戏词）
+const BOT_TEXT = {
+  on: '已启用',
+  off: '停用',
+  descOn: '单人登记后，自动补齐空位并进入处置队列。',
+  descOff: '单人登记后保留空位，将等待其他协作者加入后进入处置队列；在此之前可随时重新启用。',
+  readonly: '此项当前仅可查看。',
+  crowded: '当前批次已有 {n} 位协作者登记，将按登记人数开始评审；此项暂不调整。',
+  locked: '本批次已进入处置队列，设置项已锁定。',
+  countdown: '秒后自动补齐空位并进入处置队列；如需等待协作者加入，可停用此项。',
+  waitMain: '当前批次仅 1 人登记，已保留空位；协作者加入后开始评审。',
+  waitSub: '如需自动补齐空位，可将『单人空位补齐』改为已启用。'
+};
+
+// 两个倒计时共用同一个 250ms 巡检：大厅的补齐窗口与受击响应窗口各自独立判定
+setInterval(() => {
+  if (state?.phase === 'lobby') tickBotCountdown();
+  if (state?.pending) tickPendingCountdown();
+}, 250);
+
+// 外观：首帧主题由 <head> 内联脚本设定（避免闪白），这里只负责按钮文字与切换
+const THEME_KEY = 'lc-theme-v1';
+function syncThemeButton() {
+  $('btn-theme').textContent = document.documentElement.dataset.theme === 'dark' ? '外观：深色' : '外观：浅色';
+}
+syncThemeButton();
+// 打开页面就先填上上次用过的工位名，换批次 / 离席后也不会丢
+if (!$('input-name').value.trim()) {
+  const saved = loadName() || ident?.name || '';
+  if (saved) $('input-name').value = saved;
+}
+$('btn-theme').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+  syncThemeButton();
+};
+
+function loadIdentity() {
+  try { return JSON.parse(localStorage.getItem('lc-identity-v1') || 'null'); } catch { return null; }
+}
+function saveIdentity() { localStorage.setItem('lc-identity-v1', JSON.stringify(ident)); }
+// 工位名单独记一份：离席 / 换批次会清掉房间凭据，但名字该留着下次默认用
+const NAME_KEY = 'lc-name-v1';
+function loadName() {
+  try { return String(localStorage.getItem(NAME_KEY) || '').trim(); } catch { return ''; }
+}
+function saveName(n) {
+  try { const v = String(n || '').trim(); if (v) localStorage.setItem(NAME_KEY, v); } catch {}
+}
+function notice(text) { const n = $('notice'); n.textContent = text || ''; n.hidden = !text; }
+function query() {
+  return new URLSearchParams({ batchId: ident.batchId, playerId: ident.playerId, token: ident.token }).toString();
+}
+function api(path) { return `/api/batches/${encodeURIComponent(ident.batchId)}/${path}?${query()}`; }
+function authHeaders(json) {
+  const h = { Authorization: 'Bearer ' + ident.token };
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
+
+async function act(body) {
+  const r = await fetch(api('act'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) notice('处置未受理：' + (j.error === 'PUSH_USED' ? '本顺位已用过追加需求' : (j.error || r.status)));
+  else notice('');
+  return r.ok;
+}
+
+async function connect() {
+  if (es) es.close();
+  if (hb) clearInterval(hb);
+  selected = null;
+  es = new EventSource('/api/stream?' + query());
+  es.addEventListener('state', e => { try { render(JSON.parse(e.data)); } catch {} });
+  es.onerror = () => notice('连接中断，正在重试…');
+  hb = setInterval(() => fetch(api('heartbeat'), { method: 'POST', headers: authHeaders(false) }).catch(() => {}), 15000);
+}
+
+// 座位序号决定字体颜色，6 个色位循环；动态栏与右栏名单用同一套编号
+function toneOf(s, id) {
+  const i = s.seats.findIndex(p => p.id === id);
+  return i < 0 ? 0 : (i % 6) + 1;
+}
+
+// 占位符替换：guardHint / title 没有占位符，零命中即原样返回；字典缺项时剥掉残留花括号并报错，
+// 绝不把 {x} 原样显示给玩家
+function fill(tpl, map) {
+  let out = String(tpl ?? '');
+  for (const [k, v] of Object.entries(map)) out = out.split('{' + k + '}').join(String(v ?? ''));
+  if (out.includes('{')) {
+    console.error('文案占位符缺项：' + out);
+    out = out.replace(/\{[a-z]+\}/g, '');
+  }
+  return out;
+}
+
+function render(s) {
+  state = s;
+  stateRecvAt = Date.now();
+  renderBots(s);
+  $('top-batch').textContent = '批次 ' + s.batchId;
+  $('top-name').textContent = ident.name;
+  $('batch-label').textContent = s.batchId;
+  const mySeat = s.seats.find(p => p.id === s.you?.id);
+  // 在册即见出口；lobby 分支会提前 return，所以判据放在分支前，三阶段共用一处
+  $('btn-exit').hidden = !mySeat;
+  // 停留期的跳过入口：只由服务端 over 帧驱动，前端不本地切阶段
+  const inHold = s.phase === 'over' && !!mySeat;
+  $('btn-return').hidden = !inHold;
+  if (!inHold) $('btn-return').disabled = false;
+  const isMine = s.seats[s.turnIndex]?.id === s.you?.id;
+  // 页头只按阶段显示中性状态；结论文案只在最近动态渲染服务端日志，前端不读 winner
+  const phaseText = s.phase === 'lobby' ? '待登记' : s.phase === 'playing' ? '评审中' : '评审已结束';
+  $('phase-label').textContent = phaseText;
+  $('turn-label').textContent = s.seats[s.turnIndex]?.name || '—';
+
+  if (s.phase === 'lobby') {
+    $('lobby').hidden = false;
+    $('board').hidden = true;
+    // 刷新恢复后把登记框填回本人信息，避免再点「进入」时回退到默认批次另起一个座位
+    if (!$('input-name').value.trim()) {
+      const fallback = ident?.name || loadName();
+      if (fallback) $('input-name').value = fallback;
+    }
+    if (!$('input-batch').value.trim()) $('input-batch').value = s.batchId;
+    $('input-duty').disabled = false;
+    $('input-duty').value = s.you?.dutyChoice || '';
+    $('btn-start').hidden = !(s.seats[0]?.id === s.you?.id && s.seats.length >= 2);
+    $('btn-end').hidden = true;
+    $('invite-text').textContent = '邀请地址：' + location.origin + '/?batch=' + s.batchId;
+    renderPlayers(s); renderLog(s); renderChat(s);
+    return;
+  }
+  $('lobby').hidden = true;
+  $('board').hidden = false;
+  $('input-duty').disabled = true;
+  $('btn-start').hidden = true;
+  $('btn-end').hidden = !(s.phase === 'playing' && isMine && !s.pending);
+
+  // 三类等待窗口共用同一区块：只换标题、正文与按钮文案；倒计时仍只读服务端截止时刻
+  const pd = s.pending || null;
+  const kind = pd?.kind || 'shield';
+  const pTarget = pd ? s.seats.find(p => p.id === pd.targetId) : null;
+  const pAttacker = pd ? s.seats.find(p => p.id === pd.attackerId) : null;
+  const isTarget = !!(pd && pd.targetId === s.you?.id);
+  const isAttacker = !!(pd && pd.attackerId === s.you?.id);
+  // 探讨当前轮由谁应战：奇数轮目标先出、偶数轮发起方；服务端随 pending 下发 round
+  const duelResponder = pd?.round % 2 === 1 ? pd?.targetId : pd?.attackerId;
+  const isDuelResponder = kind === 'duel' && s.you?.id === duelResponder;
+  const myHandCards = s.you?.hand || [];
+  const iHoldPush = myHandCards.some(c => c.type === 'push');
+  const iHoldRebuttal = myHandCards.some(c => c.type === 'rebut');
+  $('pending').hidden = !pd;
+  $('pending-title').textContent = kind === 'duel' ? UI_TEXT.response.duelTitle
+    : kind === 'rebut' ? UI_TEXT.response.rebutTitle : UI_TEXT.response.title;
+  if (pd) {
+    // 两枚按钮复用：文案随窗口类型切换，主次仍靠字数差
+    $('btn-shield-use').textContent = kind === 'duel' ? UI_TEXT.response.duelCard
+      : kind === 'rebut' ? UI_TEXT.response.rebutUse : UI_TEXT.response.use;
+    $('btn-shield-skip').textContent = kind === 'duel' ? UI_TEXT.response.duelYield
+      : kind === 'rebut' ? UI_TEXT.response.rebutPass : UI_TEXT.response.skip;
+    let text;
+    if (kind === 'duel') {
+      // 正文也按当前轮应战方判定：应战方看到「轮到你应战」，发起方看到等待句，第三人看到旁观句
+      text = isDuelResponder
+        ? fill(UI_TEXT.response.duelAsk, {})
+        : isAttacker
+          ? fill(UI_TEXT.response.waiting, { t: pTarget?.name || '—' })
+          : fill(UI_TEXT.response.watching, { a: pAttacker?.name || '—', t: pTarget?.name || '—' });
+    } else if (kind === 'rebut') {
+      // 发起方不看问句：服务端本就不让它驳回自己的锦囊
+      text = (iHoldRebuttal && !isAttacker)
+        ? fill(UI_TEXT.response.rebutAsk, {}) : UI_TEXT.response.rebutWait;
+    } else if (isTarget) {
+      // 二选一，判据只有服务端算好的 dmg：> 0 说这次扣几点，=== 0 说这次本来就能挡下
+      text = pd.dmg > 0
+        ? fill(UI_TEXT.response.prompt, { a: pAttacker?.name || '—', dmg: pd.dmg })
+        : fill(UI_TEXT.response.guardHint, {});
+    } else if (isAttacker) {
+      text = fill(UI_TEXT.response.waiting, { t: pTarget?.name || '—' });
+    } else {
+      text = fill(UI_TEXT.response.watching, { a: pAttacker?.name || '—', t: pTarget?.name || '—' });
+    }
+    $('pending-text').textContent = text;
+  } else {
+    $('pending-text').textContent = '';
+    // 窗口关闭后解除两枚按钮的「已点过一次」状态，下一次问询才能再点
+    $('btn-shield-use').disabled = false;
+    $('btn-shield-skip').disabled = false;
+  }
+  // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；
+  // 驳回→手上真有驳回且不是发起方的人（服务端也不让发起方驳回自己的锦囊）
+  const canAnswer = kind === 'shield' ? isTarget
+    : kind === 'duel' ? isDuelResponder
+      : (kind === 'rebut' && iHoldRebuttal && !isAttacker);
+  $('btn-shield-use').hidden = !canAnswer;
+  $('btn-shield-skip').hidden = !canAnswer;
+  // 手牌没有追加需求时「打出追加需求」不可点：服务端同样会拒，前端只做可达性提示
+  if (pd && kind === 'duel') $('btn-shield-use').disabled = !iHoldPush;
+  tickPendingCountdown();
+
+  const dm = ROLES[s.you?.duty] || { name: '—', note: '常驻：待分配' };
+  // 兜底变成手牌后本人可数，他人不可见（不泄露手牌）
+  const nShield = (s.you?.hand || []).filter(c => c.type === 'shield').length;
+  $('cards').innerHTML = [
+    ['当前顺位', s.seats[s.turnIndex]?.name || '—', isMine ? '是你' : '等待中'],
+    ['剩余缓冲', mySeat ? mySeat.hp + ' / 3' : '—', !mySeat ? '—' : nShield > 0 ? '兜底 ' + nShield + ' 张' : '无兜底'],
+    ['仍在评审', s.seats.filter(p => p.alive).length + ' / ' + s.seats.length, '本批次协作者'],
+    ['处置额度', s.playsLeft + ' 次', '本顺位剩余']
+  ].map(([label, num, note]) => `<div class="card"><div class="label">${label}</div><div class="num">${esc(num)}</div><div class="note">${esc(note)}</div></div>`).join('') +
+    `<div class="card card-role"><div class="label">${esc(UI_TEXT.roleLabel)}</div><div class="num">${esc(dm.name)}</div><div class="note">${esc(dm.note)}</div></div>`;
+
+  // 顺位不再有时限：提示里不出现倒计时，结束顺位完全由本人主动点
+  // 等待响应期间处置一律 409，提示必须让位，否则屏幕上的提示与实际可达性是反的
+  if (s.phase === 'over' || s.pending) notice('');
+  else if (isMine) notice('当前顺位是你，可提交 ' + s.playsLeft + ' 次处置；完成后点「' + UI_TEXT.endTurnLabel + '」');
+  else notice('等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置');
+
+  const canPlay = s.phase === 'playing' && isMine && s.playsLeft > 0 && !s.pending;
+  $('hand').innerHTML = (s.you?.hand || []).map(c => {
+    const usedPush = c.type === 'push' && !!s.you?.pushUsed;
+    const cls = `hcard ${selected === c.id ? 'on' : ''} ${canPlay && !usedPush ? '' : 'off'}`;
+    const meta = CARD[c.type] || { name: c.type, desc: UI_TEXT.equipDefaultNote };
+    if (c.type === 'equip') {
+      const em = EQUIPS[c.equip] || { name: UI_TEXT.equipKind, note: UI_TEXT.equipDefaultNote };
+      return `<div class="${cls} equip" data-card="${c.id}"><span class="hcard-kind">${esc(UI_TEXT.equipKind)}</span><b>${esc(em.name)}</b><span>${esc(em.note)}</span><span class="hcard-term">${esc(UI_TEXT.equipTerm)}</span></div>`;
+    }
+    if (FUNC_TYPES.includes(c.type)) {
+      return `<div class="${cls} func" data-card="${c.id}"><span class="hcard-kind">${esc(UI_TEXT.funcKind)}</span><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
+    }
+    return `<div class="${cls}" data-card="${c.id}"><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
+  }).join('') || '<div class="hint">暂无待处置卡</div>';
+  $('hand').querySelectorAll('.hcard').forEach(el => el.onclick = () => {
+    if (!canPlay) return;
+    if (el.dataset.card && s.you?.pushUsed
+      && (s.you.hand.find(c => c.id === el.dataset.card)?.type) === 'push') return;
+    selected = selected === el.dataset.card ? null : el.dataset.card;
+    // 点选后立刻同步高亮，不必等下一次广播；否则要等状态推送才看得到选中边框
+    $('hand').querySelectorAll('.hcard').forEach(x =>
+      x.classList.toggle('on', x.dataset.card === selected));
+    refreshSelection();
+  });
+
+  const alive = s.seats.filter(p => p.alive && p.id !== s.you?.id);
+  $('target-select').innerHTML = alive.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('') || '<option value="">无可处置对象</option>';
+  $('hand-meta').textContent = '剩余缓冲 ' + (mySeat?.hp ?? '—');
+  // 只有自己的顺位才有可用额度（服务端由此避免泄露他人额度），别处显示占位
+  $('plays-meta').textContent = '本顺位剩余处置 '
+    + (isMine && s.phase === 'playing' ? s.playsLeft : '—') + ' 次';
+  refreshSelection();
+  renderEquip(s); renderPlayers(s); renderLog(s); renderChat(s);
+}
+
+// 四态：editable / readonly / crowded / locked。差异靠「能不能点 + 文字」，不靠颜色。
+function renderBots(s) {
+  const isHost = s.seats[0]?.id === s.you?.id;
+  const mode = s.phase !== 'lobby' ? 'locked'
+    : !isHost ? 'readonly'
+      : s.seats.length >= 2 ? 'crowded'
+        : 'editable';
+  $('bots-row').dataset.mode = mode;
+  const box = $('input-bots');
+  box.checked = !!s.botsEnabled;
+  box.disabled = mode !== 'editable';
+  $('bots-state').textContent = s.botsEnabled ? BOT_TEXT.on : BOT_TEXT.off;
+  // 整体替换，避免残留上一态的说明文字
+  $('bots-desc').textContent = mode === 'editable'
+    ? (s.botsEnabled ? BOT_TEXT.descOn : BOT_TEXT.descOff)
+    : mode === 'readonly' ? BOT_TEXT.readonly
+      : mode === 'crowded' ? BOT_TEXT.crowded.replace('{n}', String(s.seats.length))
+        : BOT_TEXT.locked;
+  $('bots-tag').hidden = mode !== 'locked';
+  const banner = $('bots-banner');
+  banner.hidden = mode !== 'editable';
+  const on = !!s.botsEnabled;
+  $('bots-count').hidden = !on || mode !== 'editable';
+  $('bots-banner-text').textContent = mode === 'editable'
+    ? (on ? BOT_TEXT.countdown : BOT_TEXT.waitMain) : '';
+  $('bots-banner-sub').hidden = on || mode !== 'editable';
+  $('bots-banner-sub').textContent = mode === 'editable' && !on ? BOT_TEXT.waitSub : '';
+  tickBotCountdown();
+}
+
+// 只依赖服务端给出的相对时长，避免局域网各机器时钟不一致
+function tickBotCountdown() {
+  const s = state;
+  const el = $('bots-count');
+  if (!s || !s.botsEnabled || s.phase !== 'lobby' || !s.soloTimerEndsAt) { el.textContent = ''; return; }
+  const remain = s.soloTimerEndsAt - s.serverTime - (Date.now() - stateRecvAt);
+  el.textContent = String(Math.max(1, Math.ceil(remain / 1000)));
+}
+
+// 受击响应倒计时：只显示，不判定。归 0 后区块仍在、不发意图；窗口关闭只认服务端下一帧 pending = null
+// 整句来自 config 的 seconds（默认值里不留字面，否则会撞「前端无顺位倒计时」的静态判据）
+function tickPendingCountdown() {
+  const s = state;
+  const el = $('pending-count');
+  if (!s?.pending) { el.textContent = ''; return; }
+  const remain = s.pending.endsAt - s.serverTime - (Date.now() - stateRecvAt);
+  el.textContent = fill(UI_TEXT.response.seconds, { s: String(Math.max(0, Math.ceil(remain / 1000))) });
+}
+
+function renderEquip(s) {
+  const list = s.you?.equip || [];
+  const slots = GAME.equipSlots || 2;
+  const canDrop = s.phase === 'playing' && !s.pending;   // 窗口内撤下同样 409，不能留着可点
+  $('equip-row').innerHTML =
+    `<span class="equip-head">${esc(UI_TEXT.equipHead)} <span class="equip-cnt">${list.length} / ${slots}</span></span>` +
+    Array.from({ length: slots }, (_, i) => {
+      const k = list[i];
+      const meta = k ? (EQUIPS[k] || { name: k, note: UI_TEXT.equipDefaultNote }) : null;
+      const no = String(i + 1).padStart(2, '0');
+      const drop = k && canDrop ? `<button class="btn slot-drop" data-equip="${esc(k)}">${esc(UI_TEXT.unequipLabel)}</button>` : '';
+      return `<div class="equip-slot ${k ? '' : 'empty'}" data-slot="${no}"><span class="slot-no">${no}</span><b>${k ? esc(meta.name) : esc(UI_TEXT.equipEmpty)}</b><span class="slot-note">${k ? esc(meta.note) : '—'}</span>${drop}</div>`;
+    }).join('');
+  $('equip-row').querySelectorAll('.slot-drop').forEach(b => {
+    b.onclick = () => act({ type: 'unequip', equip: b.dataset.equip });
+  });
+}
+
+function refreshSelection() {
+  const s = state;
+  const card = s?.you?.hand?.find(c => c.id === selected);
+  const isMine = s?.seats[s.turnIndex]?.id === s.you?.id;
+  const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending;
+  const needTarget = !!card && ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
+  const scoped = !!card && (card.type === 'steal' || card.type === 'teardown');
+  $('scope-field').hidden = !scoped;
+  // 选「在册配备」时才列对方的具体配备；对方没配备时该选项禁用，避免提交后吃 409
+  const target = s?.seats.find(p => p.id === $('target-select').value);
+  const targetEquip = target?.equip || [];
+  const scope = $('scope-select').value;
+  const equipOpt = $('scope-select').querySelector('option[value="equip"]');
+  if (equipOpt) equipOpt.disabled = targetEquip.length === 0;
+  if (scope === 'equip' && !targetEquip.length) $('scope-select').value = 'any';
+  const showEquipPick = scoped && $('scope-select').value === 'equip' && targetEquip.length > 0;
+  $('equip-pick-field').hidden = !showEquipPick;
+  if (showEquipPick) {
+    const current = $('equip-pick-select').value;
+    $('equip-pick-select').innerHTML = targetEquip.map(k =>
+      `<option value="${esc(k)}">${esc(EQUIPS[k]?.name || k)}</option>`).join('');
+    if (targetEquip.includes(current)) $('equip-pick-select').value = current;
+  }
+  // 复核驳回只能在结算前的窗口里响应，主动出牌一律拦下（服务端同样会拒）
+  const passive = !!card && card.type === 'rebut';
+  const pushUsed = !!card && card.type === 'push' && !!s?.you?.pushUsed;
+  $('btn-play').disabled = !(ok && !passive && !pushUsed && (!needTarget || $('target-select').value));
+  $('play-hint').textContent = !card ? '先选一张待处置卡' :
+    pushUsed ? '本顺位已用过追加需求，下个顺位再用' :
+      card.type === 'equip' ? UI_TEXT.equipTerm :
+        passive ? '这张只能在锦囊结算前响应' :
+          needTarget ? (scoped ? '指定处置对象与处置范围' : '指定处置对象') :
+            (CARD[card.type]?.desc || '提交后即时生效');
+}
+
+function renderPlayers(s) {
+  $('players').innerHTML = s.seats.map((p, i) => {
+    const statusText = p.alive ? '在队列中' : '已退出';
+    const cls = 'prow' + (p.id === s.you?.id ? ' me' : '') + (p.alive ? '' : ' dead');
+    const tone = (i % 6) + 1;
+    const dm = p.duty ? (ROLES[p.duty] || {}) : null;
+    const dutyText = dm ? ` · 职能：${esc(dm.name || p.duty)}${dm.short ? ' · 常驻：' + esc(dm.short) : ''}` : ' · 职能：待分配';
+    const choice = s.phase === 'lobby' && p.dutyChoice ? ` · 意向：${esc(ROLES[p.dutyChoice]?.name || p.dutyChoice)}` : '';
+    const eqText = (p.equip || []).map(k => EQUIPS[k]?.name || k).join('、') || UI_TEXT.equipEmpty;
+    // 配备单独成行：右栏窄，和职能/缓冲挤一行会被裁掉看不到对方配备
+    return `<div class="${cls}" data-tone="${tone}"><b>${esc(p.name)}</b>${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/3 · 待处置 ${p.handCount} · ${statusText}${p.incident ? ' · 事故中' : ''}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
+  }).join('');
+}
+
+function renderChat(s) {
+  const el = $('chat');
+  if (!el) return;
+  // 只有本来就在底部时才自动贴底，避免翻看历史时被新消息强行拉回
+  const atBottom = typeof el.scrollHeight === 'number'
+    && el.scrollHeight - (el.scrollTop || 0) - (el.clientHeight || 0) < 24;
+  el.innerHTML = (s.chat || []).map(m => {
+    const t = new Date(m.at).toLocaleTimeString('zh-CN', { hour12: false });
+    return `<div class="crow"><time>${t}</time><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>`;
+  }).join('') || '<div class="crow"><span>暂无消息</span></div>';
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function renderLog(s) {
+  const box = $('activity');
+  // 最新在最上；保留原滚动位置，否则每次广播都会把正在翻看的记录顶回顶部
+  const keepTop = box.scrollTop || 0;
+  box.innerHTML = s.log.slice().reverse().map(l => {
+    const t = new Date(l.at).toLocaleTimeString('zh-CN', { hour12: false });
+    const tone = l.actorId ? toneOf(s, l.actorId) : 0;
+    return `<div class="arow"${tone ? ` data-tone="${tone}"` : ''}><time>${t}</time>${esc(l.text)}</div>`;
+  }).join('') || '<div class="arow">暂无动态</div>';
+  if (keepTop) box.scrollTop = keepTop;
+}
+
+function esc(x) { return String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+// 协作聊天：发送后清空输入，失败则把原文放回去，避免打字白丢
+async function sendChat() {
+  const box = $('chat-input');
+  if (!box) return;
+  const text = (box.value || '').trim();
+  if (!text) return;
+  box.value = '';
+  const ok = await act({ type: 'chat', text });
+  if (!ok) box.value = text;
+  else if (typeof box.focus === 'function') box.focus();
+}
+$('btn-chat').onclick = () => sendChat();
+$('chat-input').onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+};
+
+function setDisguise(on) {
+  document.documentElement.dataset.disguise = on ? 'on' : 'off';
+  $('app').hidden = on;
+  $('decoy-layer').hidden = !on;
+  document.title = on ? titles.disguise : titles.neutral;
+}
+
+$('btn-enter').onclick = async () => {
+  const name = ($('input-name').value || '').trim() || '工位 A-07';
+  const batchId = ($('input-batch').value || '').trim().toUpperCase() || 'WB312';
+  const body = { name, batchId, dutyChoice: $('input-duty').value || null };
+  // 同批次重复进入：带上原凭据，服务端复用座位，不再往房间里塞人
+  if (ident && ident.batchId === batchId && ident.playerId && ident.token) {
+    body.playerId = ident.playerId;
+    body.token = ident.token;
+  }
+  const r = await fetch('/api/join', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    notice(j.error === 'ROOM_FULL'
+      ? '该批次登记已满，可点「换一批次」新建，或稍等失联登记自动释放。'
+      : '无法进入批次：' + (j.error || r.status));
+    return;
+  }
+  ident = { ...j, name };
+  saveIdentity();
+  saveName(name);
+  notice('');
+  connect();
+};
+
+// 职能意向：未登记时先记在本地，进入批次时一并带上；已登记则即时改到大厅
+$('input-duty').onchange = async () => {
+  if (!ident?.playerId || !ident?.token || state?.phase !== 'lobby') return;
+  const ok = await act({ type: 'set_duty', duty: $('input-duty').value || null });
+  if (!ok && state) $('input-duty').value = state.you?.dutyChoice || '';
+};
+
+// 换一批次：整页重载到新批次，顺便验证邀请链接的 ?batch= 会自动填入
+$('btn-newbatch').onclick = () => {
+  const code = 'WB' + Math.floor(100 + Math.random() * 900);
+  try { localStorage.removeItem('lc-identity-v1'); } catch {}
+  location.href = '/?batch=' + code;
+};
+
+$('btn-copy').onclick = async () => {
+  const url = location.origin + '/?batch=' + (state?.batchId || ident?.batchId || '');
+  try { await navigator.clipboard.writeText(url); notice('邀请地址已复制'); }
+  catch { notice(url); }
+};
+
+$('input-bots').onchange = async e => {
+  const want = e.target.checked;
+  const ok = await act({ type: 'set_bots', enabled: want });
+  if (!ok && state) e.target.checked = !!state.botsEnabled;
+};
+
+$('btn-start').onclick = () => act({ type: 'start' });
+$('btn-end').onclick = () => { selected = null; act({ type: 'end_turn' }); };
+// 离开本批：先发意图释放席位，只有受理成功才清本机；失败保留现场，沿用 act() 的提示
+$('btn-exit').onclick = async () => {
+  const ok = await act({ type: 'leave' });
+  if (!ok) return;
+  if (es) { es.close(); es = null; }
+  if (hb) { clearInterval(hb); hb = null; }
+  try { localStorage.removeItem('lc-identity-v1'); } catch {}
+  ident = null;
+  state = null;
+  selected = null;
+  notice('');
+  $('btn-exit').hidden = true;
+  $('btn-return').hidden = true;
+  $('btn-return').disabled = false;
+  $('btn-start').hidden = true;
+  $('btn-end').hidden = true;
+  $('lobby').hidden = false;
+  $('board').hidden = true;
+};
+
+// 立即返回：跳过 5 秒停留，等服务端广播收敛；不得本地改阶段或藏按钮
+$('btn-return').onclick = async () => {
+  const btn = $('btn-return');
+  btn.disabled = true;
+  const ok = await act({ type: 'return_now' });
+  if (!ok) btn.disabled = false;
+};
+// 三类窗口的响应：按钮自带的一枚会提交，代码里不存在任何自动调用；点后禁用，失败恢复
+async function sendRespond(body) {
+  const primary = body.use === true || body.action === 'card' || body.action === 'rebut';
+  const btn = primary ? $('btn-shield-use') : $('btn-shield-skip');
+  btn.disabled = true;
+  const ok = await act({ type: 'respond', ...body });
+  if (!ok) btn.disabled = false;
+}
+// 同一对按钮按窗口类型换语义：兜底 / 应战 / 驳回
+function respondShape(primary) {
+  const k = state?.pending?.kind || 'shield';
+  if (k === 'duel') return { action: primary ? 'card' : 'yield' };
+  if (k === 'rebut') return { action: primary ? 'rebut' : 'pass' };
+  return { use: primary };
+}
+$('btn-shield-use').onclick = () => sendRespond(respondShape(true));
+$('btn-shield-skip').onclick = () => sendRespond(respondShape(false));
+$('target-select').onchange = refreshSelection;
+$('scope-select').onchange = refreshSelection;
+$('equip-pick-select').onchange = refreshSelection;
+$('btn-play').onclick = async () => {
+  const card = state?.you?.hand?.find(c => c.id === selected);
+  if (!card) return;
+  const body = { type: 'play', cardId: card.id };
+  if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type)) body.targetId = $('target-select').value;
+  if (card.type === 'steal' || card.type === 'teardown') {
+    body.stealFrom = $('scope-select').value;
+    if (body.stealFrom === 'equip' && $('equip-pick-select').value) body.equipKey = $('equip-pick-select').value;
+  }
+  selected = null;
+  await act(body);
+};
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' || e.key === '`') {
+    e.preventDefault();
+    setDisguise(document.documentElement.dataset.disguise !== 'on');
+  }
+});
+
+// 右栏宽度：拖拽手柄调宽，钳 250–500px，宽度记在本机；窄屏不启用（走纵向堆叠）
+const RIGHTBAR_KEY = 'lc-rightbar-w-v1';
+const RIGHTBAR_MIN = 250;
+const RIGHTBAR_MAX = 500;
+function applyRightbarWidth(w) {
+  const bar = $('rightbar');
+  if (!bar) return;
+  const clamped = Math.max(RIGHTBAR_MIN, Math.min(RIGHTBAR_MAX, Math.round(w)));
+  bar.style.width = clamped + 'px';
+  bar.style.flexBasis = clamped + 'px';
+  return clamped;
+}
+if (typeof window !== 'undefined' && $('resizer')) {
+  let saved = 260;
+  try {
+    const v = Number(localStorage.getItem(RIGHTBAR_KEY));
+    if (v >= RIGHTBAR_MIN && v <= RIGHTBAR_MAX) saved = v;
+  } catch {}
+  applyRightbarWidth(saved);
+  const handle = $('resizer');
+  let dragging = false;
+  const narrow = () => window.matchMedia && window.matchMedia('(max-width:900px)').matches;
+  handle.onmousedown = e => {
+    if (narrow()) return;
+    dragging = true;
+    handle.classList.add('dragging');
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  };
+  window.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    applyRightbarWidth(window.innerWidth - e.clientX);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.style.userSelect = '';
+    try { localStorage.setItem(RIGHTBAR_KEY, String(parseInt($('rightbar').style.width, 10) || 260)); } catch {}
+  });
+}
+
+fetch('/api/config').then(r => r.json()).then(j => {
+    if (j?.TEXT) {
+      titles = { neutral: j.TEXT.neutralTitle, disguise: j.TEXT.disguiseTitle };
+    if (j.TEXT.botBadge) botBadge = j.TEXT.botBadge;
+    if (j.TEXT.bots) Object.assign(BOT_TEXT, j.TEXT.bots);
+    if (j.TEXT.roles) ROLES = j.TEXT.roles;
+    if (j.TEXT.equips) EQUIPS = j.TEXT.equips;
+    if (j.TEXT.cards) Object.assign(CARD, j.TEXT.cards);
+    for (const k of Object.keys(UI_TEXT)) {
+      const v = j.TEXT[k];
+      if (!v) continue;
+      // 按组浅合并：config 只覆盖它给出的键，前端默认值仍作兜底（seconds 这种只住 config 的键才接得进来）
+      UI_TEXT[k] = (typeof v === 'object' && v) ? { ...(UI_TEXT[k] || {}), ...v } : v;
+    }
+    $('input-duty').innerHTML = `<option value="">${esc(UI_TEXT.dutyChoose)}</option>` +
+      Object.entries(ROLES).map(([k, v]) => `<option value="${esc(k)}">${esc(v.name || k)}</option>`).join('');
+    $('scope-select').innerHTML = [
+      ['any', UI_TEXT.scopeAny], ['hand', UI_TEXT.scopeHand], ['equip', UI_TEXT.scopeEquip]
+    ].map(([v, n]) => `<option value="${v}">${esc(n)}</option>`).join('');
+    $('duty-hint').textContent = UI_TEXT.dutyHint;
+    $('btn-end').textContent = UI_TEXT.endTurnLabel;
+    $('btn-exit').textContent = UI_TEXT.leaveLabel;
+    $('btn-return').textContent = UI_TEXT.returnNowLabel;
+  }
+  if (j?.GAME) GAME = j.GAME;
+  // 邀请地址里的 ?batch= 必须真正生效，否则同事打开链接还在默认批次，永远凑不到一起
+  const urlBatch = (new URLSearchParams(location.search).get('batch') || '').trim().toUpperCase();
+  const defaultBatch = urlBatch || j?.TEXT?.defaultBatch || 'WB312';
+  if (urlBatch && ident && ident.batchId && ident.batchId !== urlBatch) {
+    try { localStorage.removeItem('lc-identity-v1'); } catch {}
+    ident = null;
+  }
+  if (!ident || !ident.batchId) {
+    $('input-batch').value = defaultBatch;
+    // 配置异步回来后 DOM 一定就绪，这里再补一次工位名回填，避免首屏时序漏填
+    if (!$('input-name').value.trim()) {
+      const saved = loadName();
+      if (saved) $('input-name').value = saved;
+    }
+    return;
+  }
+  fetch(api('state'), { headers: authHeaders(false) }).then(async r => {
+    if (r.ok) { const s = await r.json(); connect(); render(s.state); }
+    else {
+      try { localStorage.removeItem('lc-identity-v1'); } catch {}
+      ident = null;
+      $('input-batch').value = defaultBatch;
+    }
+  }).catch(() => {});
+}).catch(() => {});

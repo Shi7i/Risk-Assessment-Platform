@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-disguise="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>迭代风险评审 / 处置队列</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%234a7db4'/%3E%3C/svg%3E">
+<script>
+// 首帧就定好外观，避免深色用户刷新时闪一下白底；与 app.js 共用 lc-theme-v1
+(function () {
+  try {
+    var t = localStorage.getItem('lc-theme-v1');
+    if (!t) t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  } catch (e) { document.documentElement.dataset.theme = 'light'; }
+})();
+</script>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<div id="app">
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>内部评审</b><span>处置队列 / 只读视图</span></div>
+      <nav class="nav">
+        <a href="#">概览</a><a href="#">迭代跟踪</a><a href="#">缺陷清单</a><a href="#">构建与部署</a>
+        <div class="group">评审</div>
+        <a class="active" href="#">迭代风险评审</a><a href="#">资源使用统计</a>
+      </nav>
+      <div class="side-foot">批次仅在本次进程内有效</div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <span>内部看板 / 文档质检 / <b>迭代风险评审</b></span>
+        <span class="who"><span id="top-batch">批次 —</span> · <span id="top-name">未登记</span> · <span class="key">Esc / ` 切换只读视图</span></span>
+      </div>
+      <div class="wrap">
+        <div class="pagehead">
+          <div><h1>迭代风险评审</h1><div class="meta">当前批次 <span id="batch-label">—</span> · 处置队列 <span id="phase-label">待登记</span> · 当前顺位 <span id="turn-label">—</span></div></div>
+          <div class="head-actions"><button id="btn-start" class="btn primary" hidden>开始评审</button><button id="btn-return" class="btn" hidden>立即返回</button><button id="btn-exit" class="btn" hidden>离开本批</button><button id="btn-theme" class="btn" title="切换界面外观">外观：浅色</button></div>
+        </div>
+
+        <div id="notice" class="notice" hidden></div>
+
+        <div id="lobby" class="block">
+          <h2>登记 <span>填写工位名后进入批次</span></h2>
+          <div class="join-row">
+            <label class="field">工位名 <input id="input-name" maxlength="24" autocomplete="off" placeholder="例如：工位 A-07"></label>
+            <label class="field">批次号 <input id="input-batch" maxlength="6" autocomplete="off" placeholder="WB312"></label>
+            <button id="btn-enter" class="btn primary">进入</button>
+          </div>
+          <div class="join-row join-duty" id="duty-row">
+            <label class="field">工位职能意向 <select id="input-duty"><option value="">由批次安排</option></select></label>
+            <span class="duty-hint" id="duty-hint">可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。</span>
+          </div>
+          <div class="join-opt" id="bots-row" data-mode="editable">
+            <label class="opt-field">
+              <input type="checkbox" id="input-bots" class="opt-check" checked>
+              <span>单人空位补齐</span>
+            </label>
+            <span class="opt-state" id="bots-state">已启用</span>
+            <span class="opt-desc" id="bots-desc">单人登记后，自动补齐空位并进入处置队列。</span>
+            <span class="tag wait" id="bots-tag" hidden>已锁定</span>
+          </div>
+          <div class="opt-banner" id="bots-banner" hidden>
+            <span id="bots-count" class="opt-count">5</span><span id="bots-banner-text">秒后自动补齐空位并进入处置队列；如需等待协作者加入，可停用此项。</span>
+            <span id="bots-banner-sub" class="opt-sub" hidden></span>
+          </div>
+          <div class="join-sub"><span id="invite-text">邀请地址复制给同一局域网的协作者</span> <button id="btn-copy" class="btn">复制邀请地址</button> <button id="btn-newbatch" class="btn">换一批次</button></div>
+        </div>
+
+        <div id="board" hidden>
+          <div class="cards" id="cards"></div>
+
+          <div class="block">
+            <h2>协作者 <span>在队列中的工位</span></h2>
+            <div id="players" class="players"></div>
+          </div>
+
+          <div id="pending" class="block" hidden>
+            <h2><b id="pending-title">追加需求待响应</b> <span id="pending-count"></span></h2>
+            <div class="play-row">
+              <span class="hint" id="pending-text"></span>
+              <button id="btn-shield-use" class="btn" hidden>使用风险兜底</button>
+              <button id="btn-shield-skip" class="btn" hidden>放弃本次</button>
+            </div>
+          </div>
+          <div class="block">
+            <h2>待处置卡 <span id="plays-meta">本顺位剩余处置 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
+            <div id="hand" class="hand"></div>
+            <div class="equip-row" id="equip-row"></div>
+            <div class="play-row">
+              <label class="field">处置对象 <select id="target-select"></select></label>
+              <label class="field" id="scope-field" hidden>处置范围 <select id="scope-select"><option value="any">随机</option><option value="hand">待处置卡</option><option value="equip">在册配备</option></select></label>
+              <label class="field" id="equip-pick-field" hidden>指定配备 <select id="equip-pick-select"></select></label>
+              <button id="btn-play" class="btn primary" disabled>提交处置</button>
+              <button id="btn-end" class="btn" hidden>结束当前顺位</button>
+              <span class="hint" id="play-hint">先选一张待处置卡</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <div class="resizer" id="resizer" title="拖拽调整右侧栏宽度"></div>
+    <aside class="rightbar" id="rightbar">
+      <div class="rblock rblock-half"><h3>最近动态</h3><div id="activity" class="activity"></div></div>
+      <div class="rblock rblock-half rblock-chat">
+        <h3>协作聊天</h3>
+        <div id="chat" class="chat"></div>
+        <div class="chat-input">
+          <input id="chat-input" type="text" maxlength="100" placeholder="说点什么…" autocomplete="off">
+          <button id="btn-chat" class="btn">发送</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<div id="decoy-layer" hidden>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>内部看板</b><span>示例工作区 / 只读预览</span></div>
+      <nav class="nav">
+        <a href="#">概览</a><a href="#">迭代跟踪</a><a href="#">缺陷清单</a><a href="#">构建与部署</a><a href="#">代码审查</a>
+        <div class="group">报表</div><a class="active" href="#">研发效能周报</a><a href="#">资源使用统计</a>
+      </nav>
+    </aside>
+    <main class="main">
+      <div class="topbar"><span>内部看板 / 报表 / <b>研发效能周报</b></span><span class="who">只读预览</span></div>
+      <div class="wrap">
+        <div class="pagehead"><div><h1>研发效能周报 · 2026-W48</h1><div class="meta">统计周期 11-23 ~ 11-29 · 口径 v1.4 · 生成时间 每周一 09:00</div></div><span class="badge">只读</span></div>
+        <div class="cards">
+          <div class="card"><div class="label">需求交付</div><div class="num">42</div><div class="note">较上周期 +6</div><div class="bar"><i style="width:78%"></i></div></div>
+          <div class="card"><div class="label">缺陷关闭</div><div class="num">38</div><div class="note">关闭率 86.4%</div><div class="bar"><i style="width:86%"></i></div></div>
+          <div class="card"><div class="label">平均响应</div><div class="num">3.2h</div><div class="note">目标 ≤ 4h</div><div class="bar"><i style="width:70%"></i></div></div>
+          <div class="card"><div class="label">构建成功</div><div class="num">96.4%</div><div class="note">共 112 次构建</div><div class="bar"><i style="width:96%"></i></div></div>
+        </div>
+        <div class="block"><h2>迭代概况 <span>按小组</span></h2><table class="grid"><thead><tr><th>小组</th><th>完成</th><th>进行中</th><th>待评审</th><th>状态</th></tr></thead><tbody><tr><td>数据组</td><td>12</td><td>3</td><td>1</td><td><span class="tag ok">正常</span></td></tr><tr><td>平台组</td><td>9</td><td>4</td><td>2</td><td><span class="tag doing">跟进</span></td></tr><tr><td>工具组</td><td>14</td><td>2</td><td>0</td><td><span class="tag ok">正常</span></td></tr></tbody></table></div>
+        <div class="block"><h2>变更记录 <span>最近 7 天</span></h2><table class="grid"><thead><tr><th>日期</th><th>项目</th><th>内容</th><th>操作人</th></tr></thead><tbody><tr><td>11-28</td><td>导出服务</td><td>字段校验逻辑调整</td><td>平台组</td></tr><tr><td>11-26</td><td>权限中心</td><td>补充角色矩阵</td><td>安全组</td></tr><tr><td>11-24</td><td>构建系统</td><td>清理过期缓存</td><td>工具组</td></tr></tbody></table></div>
+        <div class="foot">本页为示例数据快照，仅供内部预览。</div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

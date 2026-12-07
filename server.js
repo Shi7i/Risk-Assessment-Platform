@@ -1,0 +1,1188 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUB = path.join(ROOT, 'public');
+const CFG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+const G = CFG.GAME;
+const T = CFG.TEXT;
+const PORT = Number(process.env.LC_PORT) || CFG.port;
+const SEAT_TTL = (Number(process.env.LC_SEAT_TTL_SEC) || G.seatTtlSec || 60) * 1000;
+const RESET_DELAY_MS = 5000;   // 结论停留窗口：服务端权威，不进配置、不下发倒计时
+const CODE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const rooms = new Map();
+let cardSeq = 0;
+let playerSeq = 0;
+
+const now = () => Date.now();
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const randCode = (n = 5) => Array.from({ length: n }, () => CODE[Math.floor(Math.random() * CODE.length)]).join('');
+
+const CARD_TYPES = Object.keys(CFG.DECK);
+// 可被复核驳回的七种锦囊：配备与四种基础牌不走复核驳回窗口
+const REBUTTABLE = new Set(['duel', 'teardown', 'steal', 'budget', 'retro', 'expose', 'incident']);
+const DUTY_KEYS = Object.keys(T.roles || {});
+const EQUIP_KEYS = Object.keys(T.equips || {});
+
+// 抽牌：手里某一类条目越多，再摸到它的权重越低。保留随机性，但避免一手全是同一种。
+function drawCard(p) {
+  const hand = p?.hand || [];
+  const pool = CARD_TYPES.map(type => {
+    const base = Number(CFG.DECK[type]) || 0;
+    const same = hand.reduce((n, c) => n + (c.type === type ? 1 : 0), 0);
+    // 同类已有 2 张时几乎不再发第 3 张，避免一手牌被同一种条目占满
+    const weight = same >= 2 ? base * 0.06 : base / (1 + 1.6 * same);
+    return { type, weight: Math.max(0.005, weight) };
+  });
+  const total = pool.reduce((s, x) => s + x.weight, 0);
+  let r = Math.random() * total;
+  let type = pool[pool.length - 1].type;
+  for (const x of pool) { r -= x.weight; if (r <= 0) { type = x.type; break; } }
+  const card = { id: 'c' + (++cardSeq), type };
+  if (type === 'equip') card.equip = pick(EQUIP_KEYS.length ? EQUIP_KEYS : ['extra_slot']);
+  return card;
+}
+
+const eqName = k => T.equips?.[k]?.name || k;
+const dutyName = k => T.roles?.[k]?.name || k;
+const cardName = c => c?.type === 'equip' ? eqName(c.equip) : (T.cards?.[c?.type]?.name || c?.type || '条目');
+const validDuty = v => (typeof v === 'string' && DUTY_KEYS.includes(v)) ? v : null;
+function handLimitFor(p) {
+  return G.handLimit + (p.duty === 'design' ? 1 : 0) + (p.equip?.includes('extra_slot') ? 1 : 0);
+}
+function shuffled(a) {
+  const r = a.slice();
+  for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; }
+  return r;
+}
+
+function makeRoom(id) {
+  return {
+    id, players: new Map(), seats: [], phase: 'lobby', turnIndex: 0,
+    playsLeft: 0, winner: null, version: 0, log: [],
+    streams: new Set(), createdAt: now(), startedAt: 0,
+    soloTimer: null, soloTimerEndsAt: 0, resetTimer: null,
+    // 受击响应窗口：房间级唯一状态 + 唯一句柄，不并存
+    pending: null, pendingTimer: null, pendingDeadline: 0,
+    chat: [],   // 房间内协作聊天，只存内存，保留最近 100 条
+    botsEnabled: G.botsEnabled !== false
+  };
+}
+
+// actorId 只用于前端给「最近动态」按协作者分配字体颜色，不下发任何额外维度
+function log(room, text, actorId = null) {
+  room.log.push({ text, at: now(), actorId: actorId || null });
+  // 保留一整局：上限放到 600 条，正常一局（含三人场）远到不了；只防内存失控
+  if (room.log.length > 600) room.log.shift();
+}
+
+// 房主恒为第一个在册真人：补齐席位没有凭据，挂上房主会把房间锁死
+function hostIdOf(room) {
+  for (const id of room.seats) {
+    const p = room.players.get(id);
+    if (p && !p.bot) return id;
+  }
+  return null;
+}
+
+function publicState(room, viewerId) {
+  const me = room.players.get(viewerId);
+  return {
+    batchId: room.id, version: room.version, phase: room.phase,
+    turnIndex: room.turnIndex,
+    playsLeft: me && me.id === room.seats[room.turnIndex] ? room.playsLeft : 0,
+    winner: room.winner,
+    serverTime: now(),
+    botsEnabled: room.botsEnabled,
+    hostId: hostIdOf(room),
+    soloTimerEndsAt: room.soloTimer ? room.soloTimerEndsAt : 0,
+    // 受击响应窗口：只下发归属、本次扣减点数与截止时刻；serverTime 用顶层既有字段
+    pending: room.pending
+      ? {
+        kind: room.pending.kind,
+        attackerId: room.pending.attackerId,
+        targetId: room.pending.targetId,
+        dmg: room.pending.dmg,
+        endsAt: room.pending.endsAt,
+        // 需求探讨当前轮由谁应战：奇数轮目标、偶数轮发起方。前端据此只给应战方显示动作按钮
+        round: room.pending.kind === 'duel' ? room.pending.round : undefined
+      }
+      : null,
+    seats: room.seats.map(id => {
+      const p = room.players.get(id);
+      return {
+        id: p.id, name: p.name, hp: p.hp, alive: p.alive,
+        handCount: p.hand.length, bot: p.bot,
+        duty: p.duty || null, dutyChoice: p.dutyChoice || null,
+        equip: (p.equip || []).slice(),
+        incident: !!p.incident
+      };
+    }),
+    you: me ? {
+      id: me.id, duty: me.duty || null, dutyChoice: me.dutyChoice || null,
+      hp: me.hp,
+      pushUsed: !!me.turnFlags?.pushUsed,   // 本顺位是否已用过追加需求
+      equip: (me.equip || []).slice(), handLimit: handLimitFor(me),
+      hand: me.hand.map(c => ({ id: c.id, type: c.type, equip: c.equip }))
+    } : null,
+    log: room.log.slice(),   // 全量下发：动态栏要能回溯整局，前端自己滚动
+    chat: room.chat.slice(-100)
+  };
+}
+
+function broadcast(room) {
+  room.version++;
+  for (const s of room.streams) {
+    try {
+      s.res.write(`event: state\ndata: ${JSON.stringify(publicState(room, s.playerId))}\n\n`);
+    } catch { room.streams.delete(s); }
+  }
+}
+
+// 结论停留计时器：任何入口先清后挂，同一房间至多一个；回调只做阶段回收，不碰顺位
+function cancelResetTimer(room) {
+  if (room.resetTimer) { clearTimeout(room.resetTimer); room.resetTimer = null; }
+}
+
+function armResetTimer(room) {
+  cancelResetTimer(room);
+  room.resetTimer = setTimeout(() => {
+    room.resetTimer = null;
+    if (room.phase !== 'over') return;
+    resetToLobby(room);
+  }, RESET_DELAY_MS);
+}
+
+// 回登记态：逐字段重置处置状态，保留席位、职能意向与动态；末尾恰好广播一次
+function resetToLobby(room) {
+  cancelResetTimer(room);
+  cancelPending(room);     // 回登记态前清窗口，防止跨阶段残留
+  room.phase = 'lobby';
+  room.winner = null;
+  room.turnIndex = 0;
+  room.playsLeft = 0;
+  room.startedAt = 0;
+  const stamp = now();
+  for (const p of room.players.values()) {
+    p.alive = true;
+    p.hp = G.maxHp;
+    p.hand = [];
+    p.equip = [];
+    p.turnFlags = {};
+    p.duty = null;
+    p.incident = false;
+    if (!p.bot) p.lastSeen = stamp;   // 给全场一个完整回收窗口，回登记页同帧不误踢
+  }
+  broadcast(room);
+}
+
+function closeStreams(room) {
+  for (const s of room.streams) {
+    try { clearInterval(s.ping); } catch {}
+    try { s.res.end(); } catch {}
+  }
+  room.streams.clear();
+}
+
+function currentPlayer(room) {
+  return room.players.get(room.seats[room.turnIndex]);
+}
+
+function advanceTurn(room) {
+  if (room.phase !== 'playing') return;
+  const me = currentPlayer(room);
+  if (me) me.hand = trimHand(me.hand, handLimitFor(me));
+  let guard = 0;
+  do {
+    room.turnIndex = (room.turnIndex + 1) % room.seats.length;
+    guard++;
+  } while (guard <= room.seats.length && !currentPlayer(room)?.alive);
+  beginTurn(room);
+}
+
+function trimHand(hand, limit = G.handLimit) {
+  while (hand.length > limit) hand.splice(Math.floor(Math.random() * hand.length), 1);
+  return hand;
+}
+
+// 不因时间推进：不设顺位时限，额度 > 0 时由本人主动结束或继续处置；额度归零由服务端在结算末尾直接推进
+// 只准备状态、不广播：离席钳制时需要「换人 + 一次广播」原子完成
+function prepareTurn(room) {
+  if (room.phase !== 'playing') return null;
+  const p = currentPlayer(room);
+  if (!p || !p.alive) return null;
+  p.turnFlags = {};                        // 「本顺位首次」类常驻能力的计数归零
+  room.playsLeft = G.playPerTurn
+    + (p.equip?.includes('crossbow') ? 1 : 0);   // 并行处置：本顺位多一次处置
+  // 经理职能：低缓冲且手里没有兜底时补一张手牌，用不用仍由响应方决定；已有兜底或手牌已满不补
+  if (p.duty === 'manager' && p.hp <= 1
+    && !p.hand.some(c => c.type === 'shield') && p.hand.length < handLimitFor(p)) {
+    p.hand.push({ id: 'c' + (++cardSeq), type: 'shield' });
+    log(room, `${p.name} 依职能「${dutyName('manager')}」补一张风险兜底`, p.id);
+  }
+  const draw = G.drawPerTurn + (p.duty === 'design' ? 1 : 0) + (p.equip?.includes('insight') ? 1 : 0);
+  const slots = Math.max(0, handLimitFor(p) - p.hand.length);
+  for (let i = 0; i < Math.min(draw, slots); i++) p.hand.push(drawCard(p));
+  log(room, `${p.name} 取得当前顺位`, p.id);
+  return p;
+}
+
+// 线上事故：顺位开始时判定一次。命中 -1 并清标记；未命中顺延给下一位存活者（无人可顺延则解除）
+function nextAliveAfter(room, from) {
+  const list = room.seats.map(id => room.players.get(id)).filter(Boolean);
+  const i = list.findIndex(q => q.id === from.id);
+  for (let k = 1; k <= list.length; k++) {
+    const q = list[(i + k) % list.length];
+    if (q && q.alive && q.id !== from.id) return q;
+  }
+  return null;
+}
+
+function resolveIncident(room, me) {
+  me.incident = false;
+  if (Math.random() < 0.5) {
+    me.hp = Math.max(0, me.hp - 1);
+    log(room, `线上事故在 ${me.name} 的顺位开始命中，缓冲 -1`, me.id);
+    if (me.hp === 0) {
+      me.alive = false;
+      log(room, T.exitNotice.replace(/\{name\}/g, me.name), me.id);
+    }
+    return true;
+  }
+  const next = nextAliveAfter(room, me);
+  if (next) {
+    next.incident = true;
+    log(room, `线上事故未命中 ${me.name}，标记顺延至 ${next.name}`, me.id);
+  } else {
+    log(room, `线上事故未命中 ${me.name}，且无人可顺延，标记解除`, me.id);
+  }
+  return false;
+}
+
+function beginTurn(room) {
+  if (room.phase !== 'playing') return;
+  const me = currentPlayer(room);
+  if (!me || !me.alive) { advanceTurn(room); return; }
+  // 延时判定写在摸牌之前：命中当场掉 1 点，出局则按既有结论 / 推进路径收尾
+  if (me.incident) {
+    resolveIncident(room, me);
+    if (!me.alive) {
+      const w = checkWin(room);
+      if (w) { finish(room, w); return; }
+      advanceTurn(room);
+      return;
+    }
+  }
+  const p = prepareTurn(room);
+  if (!p) return;
+  broadcast(room);
+  if (p.bot) scheduleBot(room, p);
+}
+
+// 唯一胜负判据：只剩 1 位存活者时返回其 id；n=0 / n≥2 一律 null，不产生结论
+function checkWin(room) {
+  const alive = room.seats.map(id => room.players.get(id)).filter(p => p && p.alive);
+  return alive.length === 1 ? alive[0].id : null;
+}
+
+function finish(room, winner) {
+  if (room.phase === 'over') return;   // 结论态重复调用不重挂计时、不重复记动态
+  cancelPending(room);                 // 结论态不允许残留等待窗口
+  room.phase = 'over';
+  room.winner = winner;
+  const name = room.players.get(winner)?.name || '—';
+  log(room, T.resultSurvivor.replace(/\{name\}/g, name));
+  broadcast(room);
+  armResetTimer(room);                 // 先让在场席位看到结论，再起算停留窗口
+}
+
+// ---------- 受击响应窗口：挂起 → 响应 / 超时 / 离席作废 → 唯一收尾 ----------
+
+// 清句柄：幂等、不广播，由调用方负责广播；少清一处房间就会永久卡在等待态
+function cancelPending(room) {
+  if (room.pendingTimer) { clearTimeout(room.pendingTimer); room.pendingTimer = null; }
+  room.pending = null;
+  room.pendingDeadline = 0;
+}
+
+// 先清后挂：一个房间任意时刻至多一个回调登记在册；旧窗口回调晚到一律退化为 no-op
+// 三类窗口共用同一套设施，超时语义各自不同：兜底=放弃、需求探讨=认输、复核驳回=不驳回
+function armResponseTimer(room) {
+  if (room.pendingTimer) { clearTimeout(room.pendingTimer); room.pendingTimer = null; }
+  const pd = room.pending;
+  if (!pd) return;
+  room.pendingTimer = setTimeout(() => {
+    room.pendingTimer = null;
+    if (room.pending !== pd) return;
+    if (pd.kind === 'duel') settleWindow(room, pd, { action: 'yield' }, 'timeout');
+    else if (pd.kind === 'rebut') settleWindow(room, pd, { action: 'pass' }, 'timeout');
+    else settleWindow(room, pd, { use: false }, 'timeout');
+  }, Math.max(0, (pd.endsAt || now()) - now()));
+}
+
+// 唯一开窗入口：写状态 + 挂句柄 + 广播；牌与额度由调用方在此之前结算
+function openWindow(room, pd) {
+  pd.endsAt = pd.endsAt || (now() + G.responseWindowMs);
+  room.pending = pd;
+  room.pendingDeadline = pd.endsAt;
+  armResponseTimer(room);
+  broadcast(room);
+  return pd;
+}
+
+// 唯一伤害预测：与结算共用同一份规则，禁止别处另算（否则补齐方判据与真实结算必然漂移）
+function predictDmg(room, pd) {
+  const attacker = room.players.get(pd.attackerId);
+  const target = room.players.get(pd.targetId);
+  if (!target) return 0;
+  if ((target.equip || []).includes('guard')) return 0;
+  let dmg = 1;   // 基础伤害与人数、职能、座位无关
+  if ((attacker?.turnFlags?.wine || 0) > 0) dmg += 1;
+  if ((target.equip || []).includes('armor')) dmg = Math.min(dmg, 1);
+  return dmg;
+}
+
+// 收尾唯一路径：结论优先，其次额度归零推进，否则广播并让补齐席位续跑
+function afterPushSettled(room) {
+  const w = checkWin(room);
+  if (w) { finish(room, w); return; }
+  if (room.playsLeft <= 0) { advanceTurn(room); return; }
+  broadcast(room);
+  const cur = currentPlayer(room);
+  if (cur?.bot) scheduleBot(room, cur);
+}
+
+// 结算唯一入口：先清后判，保证同一窗口只结算一次（重复调用在步 1 直接 no-op）
+// 按 pd.kind 分派：shield / duel / rebut 三条路径各自结算，收尾只由各自路径调一次
+function settleWindow(room, pd, resp, reason) {
+  if (room.pending !== pd) return;
+  cancelPending(room);
+  if (pd.kind === 'duel') { resolveDuel(room, pd, resp, reason); return; }
+  if (pd.kind === 'rebut') { resolveRebuttal(room, pd, resp, reason); return; }
+  resolvePush(room, pd, !!(resp && resp.use), reason);
+  afterPushSettled(room);
+}
+
+// 兜底窗口的旧签名保留：离席作废与补齐席位自动响应都走这里
+function settlePush(room, pd, use, reason) {
+  settleWindow(room, pd, { use }, reason);
+}
+
+// 需求探讨：奇数轮目标应战、偶数轮发起方应战；打出追加需求推进一轮，认输 / 超时 / 第三轮后发起方各掉 1 点
+function duelResponderId(pd) {
+  return pd.round % 2 === 1 ? pd.targetId : pd.attackerId;
+}
+
+function resolveDuel(room, pd, resp, reason) {
+  const A = room.players.get(pd.attackerId);
+  const B = room.players.get(pd.targetId);
+  if (!A || !B) { afterPushSettled(room); return; }
+  const responder = room.players.get(duelResponderId(pd));
+  const action = resp?.action;
+  if (action === 'card' && responder && responder.alive) {
+    const i = responder.hand.findIndex(c => c.type === 'push');
+    if (i >= 0) {
+      responder.hand.splice(i, 1);   // 打出的追加需求移出手牌，不回手
+      log(room, `${responder.name} 在需求探讨中打出追加需求${pd.round >= 3 ? '，三轮已满' : `，进入第 ${pd.round + 1} 轮`}`, responder.id);
+      if (pd.round >= 3) { hurtByDuel(room, pd, pd.attackerId, 'limit'); return; }
+      pd.round += 1;
+      pd.endsAt = now() + G.responseWindowMs;
+      openWindow(room, pd);
+      const next = room.players.get(duelResponderId(pd));
+      if (next?.bot) scheduleBotResponse(room, pd);
+      return;
+    }
+  }
+  hurtByDuel(room, pd, duelResponderId(pd), reason === 'timeout' ? 'timeout' : 'yield');
+}
+
+// 需求探讨的伤害：先开兜底窗口（dmg 恒为 1），无兜底则直接结算
+function hurtByDuel(room, pd, victimId, why) {
+  const victim = room.players.get(victimId);
+  if (!victim) { afterPushSettled(room); return; }
+  const otherId = victimId === pd.targetId ? pd.attackerId : pd.targetId;
+  const whyText = why === 'timeout' ? '未在时限内应战' : why === 'limit' ? '三轮已满，讨论收束' : '认输';
+  log(room, `${victim.name} 在需求探讨中${whyText}，本次缓冲 -1`, victim.id);
+  if (victim.hand.some(c => c.type === 'shield')) {
+    const sp = { kind: 'shield', attackerId: otherId, targetId: victim.id, cardType: 'duel', dmg: 1 };
+    openWindow(room, sp);
+    if (victim.bot) scheduleBotResponse(room, sp);
+    return;
+  }
+  resolvePush(room, { attackerId: otherId, targetId: victim.id, dmg: 1 }, false, 'duel');
+  afterPushSettled(room);
+}
+
+// 复核驳回：第一个有效响应生效；超时视为无驳回，锦囊照常结算
+function resolveRebuttal(room, pd, resp, reason) {
+  const actor = room.players.get(resp?.actorId);
+  const attacker = room.players.get(pd.attackerId);
+  if (resp?.action === 'rebut' && actor && actor.alive) {
+    const i = actor.hand.findIndex(c => c.type === 'rebut');
+    if (i >= 0) {
+      actor.hand.splice(i, 1);
+      log(room, `${actor.name} 打出复核驳回，「${cardName({ type: pd.cardType })}」本次未生效`, actor.id);
+      if (attacker) settleCardTail(room, attacker, pd.cardType);
+      else afterPushSettled(room);
+      return;
+    }
+  }
+  if (reason === 'timeout') log(room, `「${cardName({ type: pd.cardType })}」未在时限内被驳回，照常结算`, pd.attackerId);
+  if (!attacker || !attacker.alive) { afterPushSettled(room); return; }
+  resolveCard(room, attacker, pd);
+}
+
+// 单张牌的效果本体：需求探讨在开窗处返回（收尾等窗口关闭），其余结算后统一收尾
+function resolveCard(room, p, info) {
+  const t = info.cardType;
+  const target = info.targetId ? room.players.get(info.targetId) : null;
+  const limit = handLimitFor(p);
+  const hasSlot = () => p.hand.length < handLimitFor(p);
+
+  if (t === 'equip') {
+    const key = info.equipKey || pick(EQUIP_KEYS);
+    equipTo(room, p, key);
+    // 并行处置：本顺位起额度 +2（打出当顺位即生效，之后每个顺位开始时再加）
+    if (key === 'crossbow') room.playsLeft += 1;
+  } else if (t === 'push') {
+    resolvePush(room, { attackerId: p.id, targetId: info.targetId }, false, 'sync');
+  } else if (t === 'heal') {
+    p.hp = Math.min(G.maxHp, p.hp + 1);
+    log(room, `${p.name} 申请资源补位`, p.id);
+  } else if (t === 'wine') {
+    p.turnFlags = p.turnFlags || {};
+    p.turnFlags.wine = (p.turnFlags.wine || 0) + 1;
+    log(room, `${p.name} 登记加急交办，本顺位下一张追加需求效果 +1`, p.id);
+  } else if (t === 'duel') {
+    if (!target) { settleCardTail(room, p, t); return; }
+    const pd = { kind: 'duel', attackerId: p.id, targetId: target.id, cardType: 'duel', dmg: 1, round: 1 };
+    log(room, `${p.name} 对 ${target.name} 发起需求探讨，等待应战`, p.id);
+    openWindow(room, pd);
+    const first = room.players.get(duelResponderId(pd));
+    if (first?.bot) scheduleBotResponse(room, pd);
+    return;
+  } else if (t === 'teardown') {
+    if (target) {
+      const handOk = target.hand.length > 0;
+      const eqOk = (target.equip || []).length > 0;
+      const from = ['hand', 'equip'].includes(info.stealFrom) ? info.stealFrom : 'any';
+      // 指定配备时按 key 精确撤下；未指定时在允许的范围里随机
+      const eqIndex = from === 'equip' && info.equipKey
+        ? target.equip.indexOf(info.equipKey)
+        : Math.floor(Math.random() * target.equip.length);
+      if ((from === 'any' || from === 'hand') && handOk) {
+        const i = Math.floor(Math.random() * target.hand.length);
+        const gone = target.hand.splice(i, 1)[0];
+        log(room, `${p.name} 撤回 ${target.name} 的一条排期，其待处置卡「${cardName(gone)}」已弃置`, p.id);
+      } else if (eqOk && eqIndex >= 0) {
+        const key = target.equip.splice(eqIndex, 1)[0];
+        log(room, `${p.name} 撤回 ${target.name} 的排期，其配备「${eqName(key)}」已撤下`, p.id);
+      } else {
+        log(room, `${p.name} 对 ${target.name} 撤回排期时暂无可撤回条目`, p.id);
+      }
+    }
+  } else if (t === 'budget') {
+    let n = 0;
+    for (let k = 0; k < 2; k++) {
+      if (!hasSlot()) break;
+      p.hand.push(drawCard(p));
+      n++;
+    }
+    log(room, `${p.name} 申请预算追加，补查 ${n} 条待处置卡${n < 2 ? '（已达上限）' : ''}`, p.id);
+  } else if (t === 'retro') {
+    for (const q of room.players.values()) {
+      if (q.alive) q.hp = Math.min(G.maxHp, q.hp + 1);
+    }
+    log(room, `${p.name} 发起团队复盘，仍在评审的协作者缓冲 +1`, p.id);
+  } else if (t === 'expose') {
+    if (target) {
+      if (target.hand.length) {
+        const i = Math.floor(Math.random() * target.hand.length);
+        const shown = target.hand[i];
+        log(room, `${p.name} 对 ${target.name} 当面复盘，亮出待处置卡「${cardName(shown)}」`, p.id);
+        if (shown.type === 'push') {
+          target.hp = Math.max(0, target.hp - 1);
+          log(room, `${target.name} 被亮出追加需求，缓冲 -1`, target.id);
+          if (target.hp === 0) {
+            target.alive = false;
+            log(room, T.exitNotice.replace(/\{name\}/g, target.name), target.id);
+          }
+        }
+      } else {
+        log(room, `${p.name} 对 ${target.name} 当面复盘时对方没有待处置卡`, p.id);
+      }
+    }
+  } else if (t === 'incident') {
+    if (target) {
+      target.incident = true;
+      log(room, `${p.name} 给 ${target.name} 登记线上事故，其下个顺位开始时判定`, p.id);
+    }
+  } else if (t === 'steal') {
+    if (target) {
+      const handOk = target.hand.length > 0, eqOk = (target.equip || []).length > 0;
+      let from = ['any', 'hand', 'equip'].includes(info.stealFrom) ? info.stealFrom : 'any';
+      if (from === 'any') from = handOk && eqOk ? pick(['hand', 'equip']) : handOk ? 'hand' : 'equip';
+      if (!handOk && !eqOk) {
+        if (hasSlot()) p.hand.push(drawCard(p));
+        log(room, `${p.name} 对 ${target.name} 临时调用时暂无可调用条目，改由批次补查阅一条`, p.id);
+      } else if (from === 'hand') {
+        const i = Math.floor(Math.random() * target.hand.length);
+        const taken = target.hand.splice(i, 1)[0];
+        const free = hasSlot();
+        if (free) p.hand.push(taken);
+        log(room, `${p.name} 从 ${target.name} 临时调用一张待处置卡「${cardName(taken)}」${free ? '' : '，因上限已满转为封存'}`, p.id);
+      } else {
+        // 指定配备时按 key 精确顺走；未指定才随机
+        const i = from === 'equip' && info.equipKey
+          ? target.equip.indexOf(info.equipKey)
+          : Math.floor(Math.random() * target.equip.length);
+        const key = target.equip.splice(i, 1)[0];
+        log(room, `${target.name} 的「${eqName(key)}」被 ${p.name} 临时调用`, p.id);
+        equipTo(room, p, key);
+      }
+    }
+  }
+  settleCardTail(room, p, t);
+}
+
+// 每张牌结算后的统一收尾：复核清单补查阅 → 结论优先 → 额度归零推进 → 否则广播
+function settleCardTail(room, p, cardType) {
+  if (!p) { afterPushSettled(room); return; }
+  const limit = handLimitFor(p);
+  if (cardType !== 'equip' && p.equip?.includes('recycle') && p.hand.length <= 1 && p.hand.length < limit) {
+    p.hand.push(drawCard(p));
+    log(room, `${p.name} 依「${eqName('recycle')}」补查阅一条`, p.id);
+  }
+  const winner = checkWin(room);
+  if (winner) { finish(room, winner); return; }
+  if (room.playsLeft <= 0) { advanceTurn(room); return; }
+  broadcast(room);
+  // 补齐方自己的出牌循环遇 pending 会直接退出；窗口结算后顺位若仍在它手上、
+  // 额度未用尽，必须在这里重新驱动，否则无人推进（复核驳回/需求探讨路径会踩）
+  const cur = currentPlayer(room);
+  if (cur?.bot) scheduleBot(room, cur);
+}
+
+// 结算本体（不含收尾）：响应路径与「目标无兜底」的同步路径共用同一份次序
+function resolvePush(room, pd, use, reason) {
+  const attacker = room.players.get(pd.attackerId);
+  const target = room.players.get(pd.targetId);
+  if (!target) return;
+
+  // 0 离席作废：人已不在队列，无缓冲可扣，也不做出局判定
+  if (reason === 'void') {
+    log(room, T.response.voidLog.replace(/\{name\}/g, target.name), target.id);
+    return;
+  }
+
+  // 1 兜底响应：玩家显式选择压过一切自动效果
+  if (use && target.hand.some(c => c.type === 'shield')) {
+    const si = target.hand.findIndex(c => c.type === 'shield');
+    target.hand.splice(si, 1);    // 恰好 -1 张，取首位保证可复现
+    log(room, T.response.usedLog.replace(/\{name\}/g, target.name), target.id);
+    return;
+  }
+
+  // 2 加急通道：兜底未使用才轮到它；加急交办不因此递减
+  const gi = (target.equip || []).indexOf('guard');
+  if (gi >= 0) {
+    target.equip.splice(gi, 1);
+    log(room, `${target.name} 的「${eqName('guard')}」已撤下，本次追加需求未扣减缓冲`, target.id);
+    return;
+  }
+
+  // 3-6 扣缓冲（加急交办 +1 与复核护栏封顶由 predictDmg 统一给出）
+  // 响应路径用创建时算好的 pd.dmg，同步路径现算：两条都出自同一个 predictDmg，禁止另写一份
+  const dmg = typeof pd.dmg === 'number' ? pd.dmg : predictDmg(room, pd);
+  if ((attacker?.turnFlags?.wine || 0) > 0) attacker.turnFlags.wine--;
+  target.hp = Math.max(0, target.hp - dmg);
+
+  // 9 结算日志：此刻才写得出扣几点，不是事前预测（写在连带动态之前，读起来是先因后果）
+  if (reason === 'sync') {
+    log(room, `${attacker ? attacker.name + ' 对 ' : ''}${target.name} 追加需求，缓冲 -${dmg}`, attacker?.id || target.id);
+  } else if (reason === 'duel') {
+    log(room, `${target.name} 的需求探讨结算完成，缓冲 -${dmg}`, target.id);
+  } else {
+    const tpl = reason === 'timeout' ? T.response.timeoutLog : T.response.skippedLog;
+    log(room, tpl.replace(/\{name\}/g, target.name).replace(/\{dmg\}/g, String(dmg)), target.id);
+  }
+
+  // 6 开发攻坚回报：自己打出的追加需求实际扣减对方缓冲后，补查阅一条
+  //   （发起方侧、受上限约束，本顺位至多一次；与行政的受击侧补查阅互为攻防对位）
+  if (attacker?.duty === 'dev' && !attacker.turnFlags?.devDraw && attacker.hand.length < handLimitFor(attacker)) {
+    attacker.turnFlags = attacker.turnFlags || {};
+    attacker.turnFlags.devDraw = true;
+    attacker.hand.push(drawCard(attacker));
+    log(room, `${attacker.name} 依职能「${dutyName('dev')}」补查阅一条`, attacker.id);
+  }
+
+  // 7 行政补查阅：只在实际扣了缓冲的分支触发
+  if (target.duty === 'admin' && !target.turnFlags?.adminDraw && target.hand.length < handLimitFor(target)) {
+    target.turnFlags = target.turnFlags || {};
+    target.turnFlags.adminDraw = true;
+    target.hand.push(drawCard(target));
+    log(room, `${target.name} 依职能「${dutyName('admin')}」补查阅一条`, target.id);
+  }
+
+  // 8 出局判定
+  if (target.hp === 0) {
+    target.alive = false;
+    log(room, T.exitNotice.replace(/\{name\}/g, target.name), target.id);
+  }
+}
+
+// 在册配备的唯一入口：打出配备、顺走别人配备都走这里，保证槽位上限与替换记录一致
+function equipTo(room, p, key) {
+  p.equip = p.equip || [];
+  const slots = G.equipSlots || 2;
+  let replaced = null;
+  if (p.equip.length >= slots) replaced = p.equip.shift();
+  p.equip.push(key);
+  log(room, `${p.name} 配备「${eqName(key)}」${replaced ? `，原「${eqName(replaced)}」已撤下，由新配备替换` : ''}`, p.id);
+  p.hand = trimHand(p.hand, handLimitFor(p));   // 外借设备被换下时上限回调
+}
+
+function applyIntent(room, p, intent) {
+  const type = intent?.type;
+
+  // 协作聊天：在册真人任一阶段都可发；内容只进聊天记录，不写最近动态
+  if (type === 'chat') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    const text = String(intent.text ?? '').trim().slice(0, 100);
+    if (!text) return { status: 400, error: 'EMPTY_TEXT' };
+    room.chat.push({ id: 'm' + (++cardSeq), name: p.name, text, at: now() });
+    if (room.chat.length > 100) room.chat = room.chat.slice(-100);
+    broadcast(room);
+    return { status: 200, ok: true };
+  }
+
+  // 房间级偏好：仅大厅、仅房主、仅布尔值；同值重复拨动幂等（不重挂计时器）
+  if (type === 'set_bots') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (hostIdOf(room) !== p.id) return { status: 403, error: 'NOT_HOST' };
+    if (typeof intent.enabled !== 'boolean') return { status: 400, error: 'BAD_VALUE' };
+    if (room.botsEnabled !== intent.enabled) {
+      room.botsEnabled = intent.enabled;
+      armSoloTimer(room);
+      log(room, intent.enabled ? (T.bots?.logOn || '单人空位补齐已启用') : (T.bots?.logOff || '单人空位补齐已停用'), p.id);
+      broadcast(room);
+    }
+    return { status: 200, ok: true };
+  }
+
+  // 工位职能意向：仅大厅、仅本人、值必须来自 roles；null / 空串 = 由批次安排
+  if (type === 'set_duty') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (intent.duty !== null && intent.duty !== undefined && intent.duty !== '' && !DUTY_KEYS.includes(intent.duty))
+      return { status: 400, error: 'BAD_VALUE' };
+    const want = validDuty(intent.duty);
+    if (p.dutyChoice !== want) {
+      p.dutyChoice = want;
+      log(room, want
+        ? `${p.name} 将工位职能意向登记为「${dutyName(want)}」`
+        : `${p.name} 的工位职能意向改为由批次安排`, p.id);
+      broadcast(room);
+    }
+    return { status: 200, ok: true };
+  }
+
+  // 立即返回：结论停留期任一在册真人可用，出局者同样可点；重复点击幂等空操作
+  if (type === 'return_now') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    if (room.phase !== 'over' || !room.resetTimer) return { status: 200, ok: true };
+    cancelResetTimer(room);
+    resetToLobby(room);
+    return { status: 200, ok: true };
+  }
+
+  // 离开本批：任何阶段、任何在册真人；必须先过这道守卫，出局者才拿得到出口
+  if (type === 'leave') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    const oldIdx = room.seats.indexOf(p.id);
+    if (oldIdx < 0) return { status: 401, error: 'UNAUTHORIZED' };
+    // 响应窗口：发起方必须等结算（防「打出就退」抵赖）；响应方离席视为放弃，本次追加需求作废
+    if (room.pending) {
+      if (room.pending.attackerId === p.id) return { status: 409, error: 'PENDING' };
+      if (room.pending.kind === 'shield' && room.pending.targetId === p.id) settleWindow(room, room.pending, { use: false }, 'void');
+      // 需求探讨的被指定方离席：窗口连同讨论一起作废，不折算伤害
+      else if (room.pending.kind === 'duel' && room.pending.targetId === p.id) cancelPending(room);
+    }
+    const phase = room.phase;
+    log(room, T.exitNotice.replace(/\{name\}/g, p.name), p.id);
+    room.players.delete(p.id);
+    room.seats.splice(oldIdx, 1);
+    cancelResetTimer(room);
+    cancelSoloTimer(room);
+    if (!hostIdOf(room)) {   // 已无真人：即时回收，不等 250ms 巡检
+      cancelPending(room);
+      closeStreams(room);
+      rooms.delete(room.id);
+      return { status: 200, ok: true };
+    }
+    const alive = room.seats.map(id => room.players.get(id)).filter(q => q && q.alive).length;
+    if (phase === 'over' || (phase === 'playing' && alive < 2)) {
+      resetToLobby(room);   // 主动离席不折算成结论；整次只在这里广播一次
+      return { status: 200, ok: true };
+    }
+    if (phase === 'playing') {
+      let freshHolder = false;
+      if (oldIdx < room.turnIndex) room.turnIndex--;
+      else if (oldIdx === room.turnIndex) {
+        const from = Math.min(oldIdx, room.seats.length - 1);
+        let next = -1;
+        for (let k = 0; k < room.seats.length; k++) {
+          const at = (from + k) % room.seats.length;
+          if (room.players.get(room.seats[at])?.alive) { next = at; break; }
+        }
+        if (next < 0) { resetToLobby(room); return { status: 200, ok: true }; }
+        room.turnIndex = next;
+        const holder = prepareTurn(room);
+        if (!holder) { resetToLobby(room); return { status: 200, ok: true }; }
+        freshHolder = !!holder.bot;
+      } else if (!currentPlayer(room)?.alive) {
+        resetToLobby(room); return { status: 200, ok: true };
+      }
+      broadcast(room);      // 新顺位与席位释放合并成一帧，不出现中间态
+      if (freshHolder) scheduleBot(room, currentPlayer(room));
+      return { status: 200, ok: true };
+    }
+    broadcast(room);        // lobby：房主权随 seats 自然顺延，整次只广播一次
+    return { status: 200, ok: true };
+  }
+
+  // 三类窗口的响应入口：只由界面按钮提交。校验顺序即错误码优先级，不能并入下面的 INACTIVE 守卫
+  if (type === 'respond') {
+    if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (!p || !p.alive) return { status: 403, error: 'INACTIVE' };
+    const pd = room.pending;
+    if (!pd) return { status: 409, error: 'NO_PENDING' };
+
+    if (pd.kind === 'duel') {
+      if (p.id !== duelResponderId(pd)) return { status: 403, error: 'NOT_TARGET' };
+      const action = intent.action;
+      if (action !== 'card' && action !== 'yield') return { status: 400, error: 'BAD_VALUE' };
+      if (action === 'card' && !p.hand.some(c => c.type === 'push')) return { status: 409, error: 'NO_PUSH' };
+      settleWindow(room, pd, { action, actorId: p.id }, action);
+      return { status: 200, ok: true };
+    }
+
+    if (pd.kind === 'rebut') {
+      const action = intent.action;
+      if (action !== 'rebut' && action !== 'pass') return { status: 400, error: 'BAD_VALUE' };
+      if (!p.hand.some(c => c.type === 'rebut')) return { status: 403, error: 'NOT_HOLDER' };
+      settleWindow(room, pd, { action, actorId: p.id }, action === 'rebut' ? 'used' : 'skipped');
+      return { status: 200, ok: true };
+    }
+
+    if (p.id !== pd.targetId) return { status: 403, error: 'NOT_TARGET' };
+    if (typeof intent.use !== 'boolean') return { status: 400, error: 'BAD_VALUE' };
+    if (intent.use && !p.hand.some(c => c.type === 'shield')) return { status: 409, error: 'NO_SHIELD' };
+    settleWindow(room, pd, { use: intent.use }, intent.use ? 'used' : 'skipped');
+    return { status: 200, ok: true };
+  }
+
+  if (!p || !p.alive) return { status: 403, error: 'INACTIVE' };
+
+  if (type === 'start') {
+    if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (hostIdOf(room) !== p.id) return { status: 403, error: 'NOT_HOST' };
+    if (room.players.size < 2) return { status: 409, error: 'NEED_MORE' };
+    return start(room);
+  }
+
+  if (type === 'end_turn') {
+    if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (room.pending) return { status: 409, error: 'PENDING' };
+    if (room.seats[room.turnIndex] !== p.id) return { status: 409, error: 'NOT_YOUR_TURN' };
+    advanceTurn(room);
+    return { status: 200, ok: true };
+  }
+
+  // 主动撤下在册配备：playing 阶段随时可撤，不消耗本顺位处置额度
+  if (type === 'unequip') {
+    if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (room.pending) return { status: 409, error: 'PENDING' };
+    const idx = (p.equip || []).indexOf(intent.equip);
+    if (idx < 0) return { status: 409, error: 'NO_SUCH_EQUIP' };
+    const key = p.equip.splice(idx, 1)[0];
+    p.hand = trimHand(p.hand, handLimitFor(p));
+    log(room, `${p.name} 主动撤下「${eqName(key)}」`, p.id);
+    broadcast(room);
+    return { status: 200, ok: true };
+  }
+
+  if (type === 'play') {
+    if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (room.pending) return { status: 409, error: 'PENDING' };
+    if (room.seats[room.turnIndex] !== p.id) return { status: 409, error: 'NOT_YOUR_TURN' };
+    if (room.playsLeft <= 0) return { status: 409, error: 'NO_PLAY_LEFT' };
+    const card = p.hand.find(c => c.id === intent.cardId);
+    if (!card) return { status: 409, error: 'NO_SUCH_CARD' };
+    if (!CARD_TYPES.includes(card.type)) return { status: 400, error: 'BAD_CARD' };
+    // 兜底只能在对方案件命中时响应，不能主动打出：拦在扣牌 / 扣额度之前，保证零副作用
+    if (card.type === 'shield') return { status: 409, error: 'NOT_PLAYABLE' };
+    // 复核驳回同理：只在锦囊结算前的窗口里响应，不进主动出牌路径
+    if (card.type === 'rebut') return { status: 409, error: 'NOT_PLAYABLE' };
+    // 追加需求每顺位限一次；需求探讨里的应战出牌不走 play 分支，不受此限
+    if (card.type === 'push' && p.turnFlags?.pushUsed) return { status: 409, error: 'PUSH_USED' };
+
+    // 需要指定对象的条目；临时调用在未选对象时由服务端随机挑一个可调用者兜底
+    const needTarget = ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
+    let target = null;
+    if (needTarget) {
+      target = room.players.get(intent.targetId);
+      if ((!target || !target.alive || target.id === p.id) && card.type === 'steal') {
+        const cands = [...room.players.values()].filter(q => q.alive && q.id !== p.id);
+        const withStuff = cands.filter(q => q.hand.length || (q.equip || []).length);
+        target = pick(withStuff.length ? withStuff : cands);
+      }
+      if (!target || !target.alive || target.id === p.id) return { status: 409, error: 'BAD_TARGET' };
+      if (card.type === 'steal' || card.type === 'teardown') {
+        // 只有玩家明确指定范围时才拒绝；默认「随机」遇到空手对象会回退为补查阅，不卡住顺位
+        const from = ['any', 'hand', 'equip'].includes(intent.stealFrom) ? intent.stealFrom : 'any';
+        const handOk = target.hand.length > 0, eqOk = (target.equip || []).length > 0;
+        if (from === 'hand' && !handOk) return { status: 409, error: 'NOTHING_TO_TAKE' };
+        if (from === 'equip' && !eqOk) return { status: 409, error: 'NOTHING_TO_TAKE' };
+        // 指定配备时必须确实在对方在册配备里，防止凭空撤下 / 顺走
+        if (from === 'equip' && intent.equipKey && !(target.equip || []).includes(intent.equipKey)) {
+          return { status: 409, error: 'NO_SUCH_EQUIP' };
+        }
+      }
+    }
+
+    // 受击响应：目标手牌里有兜底就挂起结算（判定必须在扣牌 / 扣额度之前，二者只在此发生一次）
+    if (card.type === 'push' && target.alive && target.hand.some(c => c.type === 'shield')) {
+      p.hand = p.hand.filter(c => c.id !== card.id);
+      room.playsLeft--;
+      p.turnFlags.pushUsed = true;   // 与同步路径同一处记账，每顺位恰好一次
+      const pd = { kind: 'shield', attackerId: p.id, targetId: target.id, cardType: 'push' };
+      pd.dmg = predictDmg(room, pd);   // 只在创建时算一次：窗口内无意图可改数值，与结算恒等
+      log(room, `${p.name} 对 ${target.name} 追加需求，等待对方响应`, p.id);
+      openWindow(room, pd);
+      if (target.bot) scheduleBotResponse(room, pd);
+      return { status: 200, ok: true };
+    }
+
+    p.hand = p.hand.filter(c => c.id !== card.id);
+    room.playsLeft--;
+    if (card.type === 'push') p.turnFlags.pushUsed = true;
+
+    const info = {
+      cardType: card.type, targetId: target?.id || null,
+      stealFrom: intent.stealFrom,
+      // 配备牌自身带的子类 key 与「指定调用/撤回哪件配备」是两回事，后者只在 steal/teardown 用
+      equipKey: (card.type === 'steal' || card.type === 'teardown') ? intent.equipKey : card.equip
+    };
+
+    // 锦囊生效前：除发起方外只要有人手上有复核驳回就开窗，第一个有效响应生效
+    if (REBUTTABLE.has(card.type)) {
+      const holders = [...room.players.values()]
+        .filter(q => q.alive && q.id !== p.id && q.hand.some(c => c.type === 'rebut'));
+      if (holders.length) {
+        const pd = {
+          kind: 'rebut', attackerId: p.id, targetId: info.targetId,
+          cardType: card.type, dmg: 0, stealFrom: info.stealFrom, equipKey: info.equipKey
+        };
+        log(room, `${p.name} 打出「${cardName(card)}」，等待复核驳回`, p.id);
+        openWindow(room, pd);
+        if (holders.some(h => h.bot)) scheduleBotResponse(room, pd);
+        return { status: 200, ok: true };
+      }
+    }
+
+    resolveCard(room, p, info);
+    return { status: 200, ok: true };
+  }
+
+  return { status: 400, error: 'BAD_INTENT' };
+}
+
+function start(room) {
+  cancelSoloTimer(room);
+  cancelResetTimer(room);   // 防御性：重开后任何残留的回登记回调都必须失效
+  cancelPending(room);      // 防御性：重开必须从零状态起，不继承上一次的等待窗口
+  const ids = room.seats.slice();
+  // 先尊重自选意向，按登记先后先到先得；未选 / 撞车的从剩余职能里洗牌补齐
+  const used = new Set(), assigned = new Map();
+  ids.forEach(id => {
+    const want = validDuty(room.players.get(id)?.dutyChoice);
+    if (want && !used.has(want)) { assigned.set(id, want); used.add(want); }
+  });
+  const rest = shuffled(DUTY_KEYS.filter(k => !used.has(k)));
+  ids.forEach(id => {
+    if (assigned.has(id)) return;
+    assigned.set(id, rest.length ? rest.shift() : (DUTY_KEYS.length ? pick(DUTY_KEYS) : null));
+  });
+  ids.forEach(id => {
+    const p = room.players.get(id);
+    p.duty = assigned.get(id) || null;                // 工位职能，全体可见
+    p.equip = [];
+    p.turnFlags = {};
+    p.incident = false;
+    p.hp = G.maxHp;
+    p.hand = [];
+    for (let k = 0; k < G.initialHand; k++) p.hand.push(drawCard(p));
+    p.alive = true;
+  });
+  room.phase = 'playing';
+  room.startedAt = now();
+  room.turnIndex = 0;
+  room.winner = null;
+  room.log = [];   // 新一局从零计：动态栏只保留本局，避免上一局记录混进来
+  log(room, T.startNotice);
+  beginTurn(room);
+  return { status: 200, ok: true };
+}
+
+function addBot(room) {
+  const id = 'bot' + (++playerSeq);
+  const p = {
+    id, name: '工位 ' + CODE[Math.floor(Math.random() * CODE.length)] + '-' + (10 + Math.floor(Math.random() * 89)),
+    token: null, duty: null, dutyChoice: null, equip: [], turnFlags: {},
+    hp: G.maxHp, hand: [], alive: true,
+    connected: true, bot: true, lastSeen: now()
+  };
+  room.players.set(id, p);
+  room.seats.push(id);
+  return p;
+}
+
+function scheduleBot(room, p) {
+  setTimeout(() => {
+    if (room.phase !== 'playing' || !p.alive || currentPlayer(room)?.id !== p.id) return;
+    let guard = 0;
+    const step = () => {
+      if (room.phase !== 'playing' || !p.alive || currentPlayer(room)?.id !== p.id) return;
+      if (room.pending) return;   // 等待对方响应期间不尝试出牌，避免连吃 409 空转
+      if (room.playsLeft > 0 && guard++ < 8) {
+        const targets = room.seats.map(id => room.players.get(id)).filter(q => q.alive && q.id !== p.id);
+        // 兜底与复核驳回都只能在窗口里响应，补齐席位不从手牌里主动打出
+        const playable = p.hand.filter(c => c.type !== 'shield' && c.type !== 'rebut');
+        // 追加需求本顺位已用过就不再列入候选
+        const usable = p.turnFlags?.pushUsed ? playable.filter(c => c.type !== 'push') : playable;
+        const cands = [
+          p.hp <= 1 ? usable.find(c => c.type === 'heal') : null,
+          usable.find(c => c.type === 'push' && targets.length),
+          usable.find(c => c.type === 'steal' && targets.length),
+          usable.find(c => !['push', 'steal'].includes(c.type)),
+          usable[0]
+        ].filter(Boolean);
+        for (const c of cands) {
+          const body = { type: 'play', cardId: c.id };
+          if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(c.type)) {
+            const t = targets.find(q => !q.bot) || targets[0];
+            if (t) body.targetId = t.id;
+          }
+          if (applyIntent(room, p, body).status === 200) break;
+        }
+        // 额度归零时结算已自动推进，顺位不再属于本补齐方，不再续跑，避免重复推进 / 409 空转
+        if (room.phase === 'playing' && currentPlayer(room)?.id === p.id) setTimeout(step, 700);
+        return;
+      }
+      // 仅当顺位仍归属本补齐方（额度未用尽但手牌打空）才主动收尾；
+      // 自动推进后 currentPlayer 已易主，补发 end_turn 只会得到 409，直接跳过，保持无害
+      if (room.phase === 'playing' && currentPlayer(room)?.id === p.id) {
+        applyIntent(room, p, { type: 'end_turn' });
+      }
+    };
+    step();
+  }, 900);
+}
+
+// 补齐方作为响应方：三类窗口各有一套判据，命中即止；延迟与出牌节奏同档，窗口早就留好余量
+function scheduleBotResponse(room, pd) {
+  setTimeout(() => {
+    if (room.phase !== 'playing' || room.pending !== pd) return;   // 窗口可能已被放弃 / 离席 / 重置清掉
+
+    if (pd.kind === 'duel') {
+      const p = room.players.get(duelResponderId(pd));
+      if (!p || !p.bot || !p.alive) return;
+      const canCard = p.hand.some(c => c.type === 'push');
+      settleWindow(room, pd, { action: canCard ? 'card' : 'yield', actorId: p.id }, canCard ? 'card' : 'yield');
+      return;
+    }
+
+    if (pd.kind === 'rebut') {
+      // 补齐席位只在「这张锦囊冲着它来」时驳回，其余放过，不替别人做决定
+      const holder = [...room.players.values()]
+        .find(q => q.bot && q.alive && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
+      if (!holder) return;
+      const use = pd.targetId === holder.id;
+      settleWindow(room, pd, { action: use ? 'rebut' : 'pass', actorId: holder.id }, use ? 'used' : 'skipped');
+      return;
+    }
+
+    const target = room.players.get(pd.targetId);
+    if (!target || !target.alive) return;
+    const guarded = (target.equip || []).includes('guard');        // 加急通道本来会挡下，烧兜底是纯亏
+    const use = !guarded && predictDmg(room, pd) >= target.hp;      // 不挡就出局，唯一保命时机
+    settleWindow(room, pd, { use }, use ? 'used' : 'skipped');
+  }, 900);
+}
+
+function cancelSoloTimer(room) {
+  if (room.soloTimer) { clearTimeout(room.soloTimer); room.soloTimer = null; }
+  room.soloTimerEndsAt = 0;
+}
+
+// 唯一入口：任何影响「单人是否自动补齐」的变化都走这里，保证至多一个挂起计时器
+function armSoloTimer(room) {
+  cancelSoloTimer(room);
+  if (!room.botsEnabled || room.phase !== 'lobby' || room.players.size !== 1) return;
+  room.soloTimerEndsAt = now() + G.soloDelaySec * 1000;
+  room.soloTimer = setTimeout(() => {
+    room.soloTimer = null;
+    room.soloTimerEndsAt = 0;
+    if (room.phase !== 'lobby' || !room.botsEnabled || room.players.size !== 1) return;
+    for (let i = 0; i < G.soloBots; i++) addBot(room);
+    log(room, T.bots?.logDone || '空位补齐完成');
+    start(room);
+  }, G.soloDelaySec * 1000);
+}
+
+// 大厅里超过 SEAT_TTL 没有心跳的登记视为失联（关页面 / 换浏览器留下的僵尸座位）。
+// 只在 lobby 回收，playing/over 不踢人，避免 SSE 抖动误伤正在处置的人。
+function reapStaleSeats(room, t = now()) {
+  if (room.phase !== 'lobby') return 0;
+  const stale = [...room.players.values()].filter(p => !p.bot && t - p.lastSeen > SEAT_TTL);
+  if (!stale.length) return 0;
+  for (const p of stale) room.players.delete(p.id);
+  room.seats = room.seats.filter(id => room.players.has(id));
+  // 回收后不自动重挂单人计时：剩下的人可自行重新启用开关（完整 5s），不会突然起局
+  cancelSoloTimer(room);
+  log(room, `已释放 ${stale.length} 个失联登记`);
+  broadcast(room);
+  return stale.length;
+}
+
+function joinRoom(name, batchId, dutyChoice = null) {
+  const id = batchId || randCode();
+  let room = rooms.get(id);
+  if (!room) { room = makeRoom(id); rooms.set(id, room); }
+  if (room.phase !== 'lobby') return { status: 409, error: 'IN_PROGRESS' };
+  if (room.players.size >= G.maxPlayers) reapStaleSeats(room); // 满员时先清失联登记，再判满
+  if (room.players.size >= G.maxPlayers) return { status: 409, error: 'ROOM_FULL' };
+  const playerId = 'p' + (++playerSeq);
+  const token = crypto.randomBytes(16).toString('hex');
+  const p = {
+    id: playerId, name, token, duty: null, dutyChoice: validDuty(dutyChoice), equip: [], turnFlags: {},
+    hp: G.maxHp,
+    hand: [], alive: true, connected: true, bot: false, lastSeen: now()
+  };
+  room.players.set(playerId, p);
+  room.seats.push(playerId);
+  log(room, `${name} 加入协作`, p.id);
+  armSoloTimer(room);   // 第 2 人加入只取消挂起计时，不自动起局（房主点「开始评审」才起）
+  broadcast(room);
+  return { status: 200, body: { batchId: id, playerId, token } };
+}
+
+function auth(room, playerId, token) {
+  const p = room.players.get(playerId);
+  return p && !p.bot && p.token === token ? p : null;
+}
+
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(Buffer.isBuffer(body) || typeof body === 'string' ? body : JSON.stringify(body));
+}
+
+function readBody(req) {
+  return new Promise(resolve => {
+    let buf = '';
+    req.on('data', c => { buf += c; if (buf.length > 4096) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(buf || '{}')); } catch { resolve({}); } });
+  });
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.ico': 'image/x-icon' };
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  const pathname = u.pathname;
+  if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+
+  if (pathname === '/api/health') return send(res, 200, { ok: true, rooms: rooms.size, protocol: 1 });
+  if (pathname === '/api/config') return send(res, 200, { port: CFG.port, GAME: G, TEXT: T });
+  if (pathname === '/api/network') {
+    const list = [];
+    for (const vals of Object.values(os.networkInterfaces())) {
+      for (const v of vals || []) if (v.family === 'IPv4' && !v.internal) list.push(v.address);
+    }
+    return send(res, 200, { addresses: list, recommend: list[0] || null });
+  }
+
+  if (pathname === '/api/join' && req.method === 'POST') {
+    const b = await readBody(req);
+    if (!b.name || typeof b.name !== 'string' || b.name.length > 24) return send(res, 400, { error: 'BAD_NAME' });
+    // 同一浏览器刷新 / 重复点「进入」：凭原凭据复用原座位，不新增成员
+    if (b.playerId && b.token) {
+      const prev = rooms.get(b.batchId);
+      const p = prev && auth(prev, b.playerId, b.token);
+      if (p) {
+        p.lastSeen = now();
+        p.name = b.name.trim();
+        if (Object.prototype.hasOwnProperty.call(b, 'dutyChoice')) p.dutyChoice = validDuty(b.dutyChoice);
+        broadcast(prev);
+        return send(res, 200, { batchId: prev.id, playerId: p.id, token: p.token, resumed: true });
+      }
+    }
+    const r = joinRoom(b.name.trim(), b.batchId, b.dutyChoice);
+    return send(res, r.status, r.body || { error: r.error });
+  }
+
+  if (pathname === '/api/stream') {
+    const room = rooms.get(u.searchParams.get('batchId'));
+    const p = room && auth(room, u.searchParams.get('playerId'), u.searchParams.get('token'));
+    if (!p) return send(res, 401, { error: 'UNAUTHORIZED' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    const stream = { res, playerId: p.id, ping: null };
+    room.streams.add(stream);
+    res.write(`event: state\ndata: ${JSON.stringify(publicState(room, p.id))}\n\n`);
+    stream.ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 15000);
+    req.on('close', () => { clearInterval(stream.ping); room.streams.delete(stream); });
+    return;
+  }
+
+  const m = pathname.match(/^\/api\/batches\/([^/]+)\/(state|act|heartbeat)$/);
+  if (m) {
+    const room = rooms.get(m[1]);
+    const p = room && auth(room, u.searchParams.get('playerId'), u.searchParams.get('token'));
+    if (!p) return send(res, 401, { error: 'UNAUTHORIZED' });
+    p.lastSeen = now();
+    if (m[2] === 'state') return send(res, 200, { state: publicState(room, p.id) });
+    if (m[2] === 'heartbeat') { res.writeHead(204); res.end(); return; }
+    if (req.method === 'POST') {
+      const b = await readBody(req);
+      const r = applyIntent(room, p, b);
+      return send(res, r.status, r.ok ? { ok: true, version: room.version } : { error: r.error });
+    }
+  }
+
+  if (pathname.startsWith('/api/')) return send(res, 404, { error: 'ROUTE_NOT_FOUND' });
+
+  let file = pathname === '/' ? '/index.html' : pathname;
+  if (!['/index.html', '/styles.css', '/app.js'].includes(file)) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+  const full = path.join(PUB, path.basename(file));
+  if (!fs.existsSync(full)) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+  return send(res, 200, fs.readFileSync(full), MIME[path.extname(full)] || 'text/plain; charset=utf-8');
+});
+
+// 只做大厅失联回收与空房间清理；顺位推进由服务端结算驱动，此处不设时间计时器
+setInterval(() => {
+  const t = now();
+  for (const room of rooms.values()) {
+    if (room.phase === 'lobby') {
+      reapStaleSeats(room, t);
+      if (t - room.createdAt > 30 * 60 * 1000 && room.players.size === 0) rooms.delete(room.id);
+    }
+  }
+}, 250).unref();
+
+server.listen(PORT, CFG.host, () => console.log(`[review] ready on http://${CFG.host}:${PORT}/`));
