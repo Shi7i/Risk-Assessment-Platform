@@ -432,12 +432,7 @@ function hurtByDuel(room, pd, victimId, why) {
   const otherId = victimId === pd.targetId ? pd.attackerId : pd.targetId;
   const whyText = why === 'timeout' ? '未在时限内应战' : why === 'limit' ? '三轮已满，讨论收束' : '认输';
   log(room, `${victim.name} 在需求探讨中${whyText}，本次缓冲 -1`, victim.id);
-  if (victim.hand.some(c => c.type === 'shield')) {
-    const sp = { kind: 'shield', attackerId: otherId, targetId: victim.id, cardType: 'duel', dmg: 1 };
-    openWindow(room, sp);
-    if (victim.bot) scheduleBotResponse(room, sp);
-    return;
-  }
+  // 探讨已有结果：失败方直接结算，不开兜底窗口（避免停在等待态、也不给翻盘）
   resolvePush(room, { attackerId: otherId, targetId: victim.id, dmg: 1 }, false, 'duel');
   afterPushSettled(room);
 }
@@ -630,7 +625,7 @@ function resolvePush(room, pd, use, reason) {
   if (reason === 'sync') {
     log(room, `${attacker ? attacker.name + ' 对 ' : ''}${target.name} 追加需求，缓冲 -${dmg}`, attacker?.id || target.id);
   } else if (reason === 'duel') {
-    log(room, `${target.name} 的需求探讨结算完成，缓冲 -${dmg}`, target.id);
+    // 探讨失败的原因（认输 / 超时 / 三轮满）已由 hurtByDuel 记过一条，这里不重复写
   } else {
     const tpl = reason === 'timeout' ? T.response.timeoutLog : T.response.skippedLog;
     log(room, tpl.replace(/\{name\}/g, target.name).replace(/\{dmg\}/g, String(dmg)), target.id);
