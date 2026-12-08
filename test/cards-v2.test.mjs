@@ -114,7 +114,13 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
     s1.phase === 'playing' && s1.turnIndex === s0.turnIndex && s1.version === s0.version,
     `v ${s0.version}→${s1.version}, turn ${s0.turnIndex}→${s1.turnIndex}`);
   const r = await act(a, b, { type: 'end_turn' });
-  const s2 = await state(a, b);
+  let s2 = await state(a, b);
+  // 设计职能起手可能就超剩余缓冲，主动结束后要先弃牌才真正换人
+  if (s2.discard) {
+    const ids = (s2.you?.hand || []).slice(0, s2.discard.count).map(c => c.id);
+    await act(a, b, { type: 'discard', cardIds: ids });
+    s2 = await state(a, b);
+  }
   check('T3 仅主动结束才换顺位', r.status === 200 && s2.turnIndex !== s1.turnIndex);
   check('T3 提示里不再出现秒数', !/剩余\s*\d+\s*秒/.test(JSON.stringify(s2.log)));
 }
@@ -182,6 +188,18 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
       const s = await state(a, b);
       if (s.phase !== 'playing') { dirty = true; break; }        // 提前出结论，换一批重试
       if (s.pending) { await clearPending(b, s, [a, c]); continue; }
+      // 额度归零会先要求弃牌到剩余缓冲，弃完才推进顺位——这也算服务端自动推进
+      if (s.discard) {
+        const who = s.discard.playerId === a.playerId ? a : c;
+        const sw = await state(who, b);
+        await act(who, b, {
+          type: 'discard',
+          cardIds: (sw.you?.hand || []).slice(0, s.discard.count).map(x => x.id)
+        });
+        const afterD = await state(a, b);
+        if (afterD.turnIndex !== s.turnIndex) { advanced = true; break; }
+        continue;
+      }
       const cur = s.seats[s.turnIndex];
       const me = cur.id === a.playerId ? a : c;
       const sp = await state(me, b);
@@ -268,6 +286,14 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
     const afterEquip = await state(a, b);
     if (afterEquip?.pending) await clearPending(b, afterEquip, [a, c]);
     if ((await act(a, b, { type: 'end_turn' })).status !== 200) continue;
+    // 主动结束可能先要求弃牌，弃完才轮到乙
+    const afterEnd = await state(a, b);
+    if (afterEnd?.discard) {
+      await act(a, b, {
+        type: 'discard',
+        cardIds: (afterEnd.you?.hand || []).slice(0, afterEnd.discard.count).map(x => x.id)
+      });
+    }
     const sc = await state(c, b);
     const st = sc.you.hand.find(x => x.type === 'steal');
     if (!st) continue;

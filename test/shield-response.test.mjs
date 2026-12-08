@@ -101,6 +101,11 @@ async function idleTurn(room, idx) {
   if (!s || s.phase !== 'playing') return;
   if (s.pending) { await settleAny(room, s); return; }
   if (s.seats[s.turnIndex]?.id !== p.playerId) return;
+  if (s.discard && s.discard.playerId === p.playerId) {
+    const ids = (s.you?.hand || []).slice(0, s.discard.count).map(c => c.id);
+    await act(p, room.batch, { type: 'discard', cardIds: ids });
+    return;
+  }
   const hand = s.you?.hand || [];
   const safe = ['heal', 'equip']
     .map(t => hand.find(c => c.type === t)).find(Boolean);
@@ -115,6 +120,15 @@ async function driveFor(room, idx, needs, maxSteps = 240) {
     const s = await state(p, room.batch);
     if (!s || s.phase !== 'playing') return null;
     if (s.pending) { await settleAny(room, s); continue; }
+    if (s.discard) {
+      const who = room.players.find(q => q.playerId === s.discard.playerId) || p;
+      const sw = await state(who, room.batch);
+      await act(who, room.batch, {
+        type: 'discard',
+        cardIds: (sw.you?.hand || []).slice(0, s.discard.count).map(c => c.id)
+      });
+      continue;
+    }
     const curId = s.seats[s.turnIndex]?.id;
     if (curId !== p.playerId) {
       await idleTurn(room, room.players.findIndex(q => q.playerId === curId));

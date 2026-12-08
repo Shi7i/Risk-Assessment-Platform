@@ -68,6 +68,7 @@ function makeRoom(id) {
     soloTimer: null, soloTimerEndsAt: 0, resetTimer: null,
     // 受击响应窗口：房间级唯一状态 + 唯一句柄，不并存
     pending: null, pendingTimer: null, pendingDeadline: 0,
+    discard: null,   // 顺位结束前的弃牌待选：{ playerId, count }
     chat: [],   // 房间内协作聊天，只存内存，保留最近 100 条
     botsEnabled: G.botsEnabled !== false
   };
@@ -129,6 +130,7 @@ function publicState(room, viewerId) {
       equip: (me.equip || []).slice(), handLimit: handLimitFor(me),
       hand: me.hand.map(c => ({ id: c.id, type: c.type, equip: c.equip }))
     } : null,
+    discard: room.discard ? { playerId: room.discard.playerId, count: room.discard.count } : null,
     log: room.log.slice(),   // 全量下发：动态栏要能回溯整局，前端自己滚动
     chat: room.chat.slice(-100)
   };
@@ -166,6 +168,7 @@ function resetToLobby(room) {
   room.turnIndex = 0;
   room.playsLeft = 0;
   room.startedAt = 0;
+  room.discard = null;     // 待弃状态不跨局残留
   const stamp = now();
   for (const p of room.players.values()) {
     p.alive = true;
@@ -192,8 +195,30 @@ function currentPlayer(room) {
   return room.players.get(room.seats[room.turnIndex]);
 }
 
+// 顺位结束前的弃牌检查：手牌必须弃到不超过剩余缓冲，超出部分由本人选
+function requestDiscard(room) {
+  const p = currentPlayer(room);
+  if (!p || !p.alive || room.phase !== 'playing') return false;
+  const over = p.hand.length - p.hp;
+  if (over <= 0) { room.discard = null; return false; }
+  // 幂等：同一人同一张数重复请求不再记日志、不再广播，避免把动态刷满
+  if (room.discard && room.discard.playerId === p.id && room.discard.count === over) return true;
+  room.discard = { playerId: p.id, count: over };
+  log(room, `${p.name} 需弃置 ${over} 条待处置卡（手牌 ${p.hand.length} · 剩余缓冲 ${p.hp}）`, p.id);
+  broadcast(room);
+  if (p.bot) scheduleBotDiscard(room, p);
+  return true;
+}
+
+// 主动结束顺位的唯一入口：先过弃牌，未超限才真正推进
+function endTurnOrDiscard(room) {
+  if (requestDiscard(room)) return;
+  advanceTurn(room);
+}
+
 function advanceTurn(room) {
   if (room.phase !== 'playing') return;
+  room.discard = null;   // 任何一次推进都不继承上一顺位的待弃状态
   const me = currentPlayer(room);
   if (me) me.hand = trimHand(me.hand, handLimitFor(me));
   let guard = 0;
@@ -350,7 +375,7 @@ function predictDmg(room, pd) {
 function afterPushSettled(room) {
   const w = checkWin(room);
   if (w) { finish(room, w); return; }
-  if (room.playsLeft <= 0) { advanceTurn(room); return; }
+  if (room.playsLeft <= 0) { endTurnOrDiscard(room); return; }
   broadcast(room);
   const cur = currentPlayer(room);
   if (cur?.bot) scheduleBot(room, cur);
@@ -559,7 +584,7 @@ function settleCardTail(room, p, cardType) {
   }
   const winner = checkWin(room);
   if (winner) { finish(room, winner); return; }
-  if (room.playsLeft <= 0) { advanceTurn(room); return; }
+  if (room.playsLeft <= 0) { endTurnOrDiscard(room); return; }
   broadcast(room);
   // 补齐方自己的出牌循环遇 pending 会直接退出；窗口结算后顺位若仍在它手上、
   // 额度未用尽，必须在这里重新驱动，否则无人推进（复核驳回/需求探讨路径会踩）
@@ -796,11 +821,28 @@ function applyIntent(room, p, intent) {
     return start(room);
   }
 
+  // 顺位结束前的弃牌：必须由本人选够张数，数量由服务端定，客户端只能挑选
+  if (type === 'discard') {
+    if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (room.pending) return { status: 409, error: 'PENDING' };
+    const d = room.discard;
+    if (!d || d.playerId !== p.id) return { status: 409, error: 'NO_DISCARD' };
+    const ids = [...new Set(Array.isArray(intent.cardIds) ? intent.cardIds : [])];
+    if (ids.length !== d.count) return { status: 400, error: 'BAD_COUNT' };
+    const owned = p.hand.filter(c => ids.includes(c.id));
+    if (owned.length !== d.count) return { status: 400, error: 'BAD_CARD' };
+    p.hand = p.hand.filter(c => !ids.includes(c.id));
+    log(room, `${p.name} 弃置 ${d.count} 条待处置卡，结束本顺位`, p.id);
+    room.discard = null;
+    advanceTurn(room);
+    return { status: 200, ok: true };
+  }
+
   if (type === 'end_turn') {
     if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
     if (room.pending) return { status: 409, error: 'PENDING' };
     if (room.seats[room.turnIndex] !== p.id) return { status: 409, error: 'NOT_YOUR_TURN' };
-    advanceTurn(room);
+    endTurnOrDiscard(room);
     return { status: 200, ok: true };
   }
 
@@ -934,6 +976,7 @@ function start(room) {
   room.startedAt = now();
   room.turnIndex = 0;
   room.winner = null;
+  room.discard = null;
   room.log = [];   // 新一局从零计：动态栏只保留本局，避免上一局记录混进来
   log(room, T.startNotice);
   beginTurn(room);
@@ -951,6 +994,22 @@ function addBot(room) {
   room.players.set(id, p);
   room.seats.push(id);
   return p;
+}
+
+// 补齐席位弃牌：先弃最不保命的（兜底 / 复核驳回留到最后再弃）
+function scheduleBotDiscard(room, p) {
+  setTimeout(() => {
+    if (room.phase !== 'playing' || !p.alive) return;
+    if (!room.discard || room.discard.playerId !== p.id) return;
+    const over = p.hand.length - p.hp;
+    if (over <= 0) { room.discard = null; advanceTurn(room); return; }
+    const keep = t => (t === 'shield' || t === 'rebut') ? 1 : 0;
+    const drop = p.hand.slice().sort((a, b) => keep(a.type) - keep(b.type)).slice(0, over).map(c => c.id);
+    p.hand = p.hand.filter(c => !drop.includes(c.id));
+    log(room, `${p.name} 弃置 ${over} 条待处置卡，结束本顺位`, p.id);
+    room.discard = null;
+    advanceTurn(room);
+  }, 420);
 }
 
 function scheduleBot(room, p) {

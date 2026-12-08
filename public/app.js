@@ -18,6 +18,7 @@ const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'ret
 let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
 let state = null;
 let selected = null;
+let discardSel = [];   // 弃牌阶段多选集合，只存本机，不参与任何判定
 let es = null;
 let hb = null;
 let titles = { neutral: '迭代风险评审 / 处置队列', disguise: '研发效能周报 · 2026-W48 | 内部看板' };
@@ -121,7 +122,15 @@ function authHeaders(json) {
 async function act(body) {
   const r = await fetch(api('act'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) notice('处置未受理：' + (j.error === 'PUSH_USED' ? '本顺位已用过追加需求' : (j.error || r.status)));
+  if (!r.ok) {
+    const map = {
+      PUSH_USED: '本顺位已用过追加需求',
+      NO_DISCARD: '当前不需要弃牌',
+      BAD_COUNT: '弃牌张数不符，请按提示选够',
+      BAD_CARD: '选中的牌已不在手牌里，请重新选择'
+    };
+    notice('处置未受理：' + (map[j.error] || j.error || r.status));
+  }
   else notice('');
   return r.ok;
 }
@@ -195,7 +204,8 @@ function render(s) {
   $('board').hidden = false;
   $('input-duty').disabled = true;
   $('btn-start').hidden = true;
-  $('btn-end').hidden = !(s.phase === 'playing' && isMine && !s.pending);
+  $('btn-end').hidden = !(s.phase === 'playing' && isMine && !s.pending && !s.discard);
+  $('btn-end').disabled = !!s.discard;
 
   // 三类等待窗口共用同一区块：只换标题、正文与按钮文案；倒计时仍只读服务端截止时刻
   const pd = s.pending || null;
@@ -277,9 +287,24 @@ function render(s) {
   else notice('等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置');
 
   const canPlay = s.phase === 'playing' && isMine && s.playsLeft > 0 && !s.pending;
-  $('hand').innerHTML = (s.you?.hand || []).map(c => {
+  // 弃牌待选：手牌超剩余缓冲时必须先弃够张数，此时点牌是「选中要弃的」而不是「选中要出的」
+  const needDiscard = !!(s.discard && s.discard.playerId === s.you?.id);
+  const handNow = s.you?.hand || [];
+  if (needDiscard) {
+    discardSel = discardSel.filter(id => handNow.some(c => c.id === id));
+    if (discardSel.length > s.discard.count) discardSel = discardSel.slice(0, s.discard.count);
+  } else if (discardSel.length) discardSel = [];
+  $('discard-row').hidden = !needDiscard;
+  if (needDiscard) {
+    $('discard-hint').textContent =
+      `本顺位结束前需弃置 ${s.discard.count} 张（已选 ${discardSel.length}）`;
+    $('btn-discard').disabled = discardSel.length !== s.discard.count;
+  }
+  $('hand').innerHTML = handNow.map(c => {
     const usedPush = c.type === 'push' && !!s.you?.pushUsed;
-    const cls = `hcard ${selected === c.id ? 'on' : ''} ${canPlay && !usedPush ? '' : 'off'}`;
+    const picked = needDiscard ? discardSel.includes(c.id) : selected === c.id;
+    const usable = needDiscard ? true : (canPlay && !usedPush);
+    const cls = `hcard ${picked ? 'on' : ''} ${usable ? '' : 'off'}`;
     const meta = CARD[c.type] || { name: c.type, desc: UI_TEXT.equipDefaultNote };
     if (c.type === 'equip') {
       const em = EQUIPS[c.equip] || { name: UI_TEXT.equipKind, note: UI_TEXT.equipDefaultNote };
@@ -291,9 +316,22 @@ function render(s) {
     return `<div class="${cls}" data-card="${c.id}"><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
   }).join('') || '<div class="hint">暂无待处置卡</div>';
   $('hand').querySelectorAll('.hcard').forEach(el => el.onclick = () => {
+    const id = el.dataset.card;
+    if (!id) return;
+    // 弃牌阶段：多选，选够服务端要求的张数才能确认
+    if (needDiscard) {
+      const i = discardSel.indexOf(id);
+      if (i >= 0) discardSel.splice(i, 1);
+      else if (discardSel.length < s.discard.count) discardSel.push(id);
+      $('hand').querySelectorAll('.hcard').forEach(x =>
+        x.classList.toggle('on', discardSel.includes(x.dataset.card)));
+      $('discard-hint').textContent =
+        `本顺位结束前需弃置 ${s.discard.count} 张（已选 ${discardSel.length}）`;
+      $('btn-discard').disabled = discardSel.length !== s.discard.count;
+      return;
+    }
     if (!canPlay) return;
-    if (el.dataset.card && s.you?.pushUsed
-      && (s.you.hand.find(c => c.id === el.dataset.card)?.type) === 'push') return;
+    if (s.you?.pushUsed && (s.you.hand.find(c => c.id === id)?.type) === 'push') return;
     selected = selected === el.dataset.card ? null : el.dataset.card;
     // 点选后立刻同步高亮，不必等下一次广播；否则要等状态推送才看得到选中边框
     $('hand').querySelectorAll('.hcard').forEach(x =>
@@ -576,6 +614,11 @@ function respondShape(primary) {
 }
 $('btn-shield-use').onclick = () => sendRespond(respondShape(true));
 $('btn-shield-skip').onclick = () => sendRespond(respondShape(false));
+$('btn-discard').onclick = async () => {
+  if (!state?.discard || discardSel.length !== state.discard.count) return;
+  const ok = await act({ type: 'discard', cardIds: discardSel.slice() });
+  if (ok) discardSel = [];
+};
 $('target-select').onchange = refreshSelection;
 $('scope-select').onchange = refreshSelection;
 $('equip-pick-select').onchange = refreshSelection;

@@ -78,6 +78,17 @@ async function playToOver(s, A, B, batch) {
       if (snap.phase === 'over') over = snap;   // 响应结算本身可能直接出结论
       continue;
     }
+    if (snap.discard) {   // 顺位结束前超剩余缓冲：先弃牌才推进
+      const who = snap.discard.playerId === A.playerId ? A : B;
+      const sw = (await state(s, who, batch)).json.state;
+      await act(s, who, batch, {
+        type: 'discard',
+        cardIds: (sw.you?.hand || []).slice(0, snap.discard.count).map(c => c.id)
+      });
+      snap = (await state(s, A, batch)).json.state;   // 必须刷新，否则下一轮仍读到旧待弃状态
+      if (snap.phase === 'over') over = snap;
+      continue;
+    }
     const curId = snap.seats[snap.turnIndex]?.id;
     const p = curId === A.playerId ? A : B;
     const sp = (await state(s, p, batch)).json.state;

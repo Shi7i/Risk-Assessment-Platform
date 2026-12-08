@@ -91,6 +91,12 @@ async function passiveTurn(room, idx, noSteal = false) {
   if (!s || s.phase !== 'playing') return;
   if (s.pending) { await settleAny(room, s); return; }
   if (s.seats[s.turnIndex]?.id !== p.playerId) return;
+  // 顺位结束前超剩余缓冲要先弃牌，弃完才换人
+  if (s.discard && s.discard.playerId === p.playerId) {
+    const ids = (s.you?.hand || []).slice(0, s.discard.count).map(c => c.id);
+    await act(p, room.batch, { type: 'discard', cardIds: ids });
+    return;
+  }
   // 受控方（座位 0）用无害卡循环摸牌；其余协作者只收尾，不给目标额外兜底 / 配备
   // 兜底与复核驳回只能响应，已不能主动打出，故两边都不把它们当可打出的牌
   const wanted = idx === 0
@@ -117,6 +123,15 @@ async function readyActor(room, idx, needs, maxSteps = 200, noSteal = false) {
     const s = await state(p, room.batch);
     if (!s || s.phase !== 'playing') return null;
     if (s.pending) { await settleAny(room, s); continue; }
+    if (s.discard) {
+      const who = room.players.find(q => q.playerId === s.discard.playerId) || p;
+      const sw = await state(who, room.batch);
+      await act(who, room.batch, {
+        type: 'discard',
+        cardIds: (sw.you?.hand || []).slice(0, s.discard.count).map(c => c.id)
+      });
+      continue;
+    }
     const curId = s.seats[s.turnIndex]?.id;
     if (curId !== p.playerId) {
       await passiveTurn(room, Math.max(0, room.players.findIndex(q => q.playerId === curId)), noSteal);
@@ -488,7 +503,7 @@ const T = (await cfgRes.json()).TEXT;
   ];
   const deltas = {};
   for (const spec of cases) {
-    const out = await runDamageCase(spec, spec.block ? 200 : 80);
+    const out = await runDamageCase(spec, spec.block ? 600 : 80);
     check(`伤害场景可构造：${spec.name}`, !!out, out ? `尝试 ${out.attempt + 1} 次` : '未构造出');
     if (!out) continue;
     check(`伤害 delta：${spec.name} = ${spec.expect}`, out.delta === spec.expect, `实际 ${out.delta}`);

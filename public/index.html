@@ -89,6 +89,10 @@
           </div>
           <div class="block">
             <h2>待处置卡 <span id="plays-meta">本顺位剩余处置 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
+            <div class="play-row" id="discard-row" hidden>
+              <span class="hint" id="discard-hint">本顺位结束前需弃置 — 张</span>
+              <button id="btn-discard" class="btn primary" disabled>确认弃置</button>
+            </div>
             <div id="hand" class="hand"></div>
             <div class="equip-row" id="equip-row"></div>
             <div class="play-row">

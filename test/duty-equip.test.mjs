@@ -84,10 +84,23 @@ async function clearPending(b, s, ids) {
     const b = tag();
     const ids = [await join('工位 A', b), await join('工位 B', b)];
     await act(ids[0], b, { type: 'start' });
-    for (let step = 0; step < 160; step++) {
+    for (let step = 0; step < 320; step++) {
       const s = await state(ids[0], b);
       if (s.phase !== 'playing') break;
       if (s.pending) { await clearPending(b, s, ids); continue; }
+      if (s.discard) {
+        const who = ids.find(i => i.playerId === s.discard.playerId) || ids[0];
+        const sw = await state(who, b);
+        const hand = sw.you?.hand || [];
+        // 本用例要验证装备替换，弃牌时尽量留住装备，先弃别的
+        const keep = hand.filter(x => x.type !== 'equip');
+        const pool = keep.length >= s.discard.count ? keep : hand;
+        await act(who, b, {
+          type: 'discard',
+          cardIds: pool.slice(0, s.discard.count).map(x => x.id)
+        });
+        continue;
+      }
       for (const p of s.seats) {
         if (p.hp < 0 || p.hp > 3) badHp++;
         if (p.handCount < 0 || p.handCount > 7) badHand++;

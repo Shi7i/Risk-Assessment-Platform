@@ -35,6 +35,16 @@ while (s.phase === 'playing' && steps++ < 240) {
     lastVer = -1; stuck = 0;
     continue;
   }
+  // 顺位结束前超上限要先弃牌，否则 end_turn 不会推进
+  if (s.discard) {
+    const who = s.discard.playerId === A.playerId ? A : B;
+    const sw = await state(who);
+    const ids = (sw.you?.hand || []).slice(0, s.discard.count).map(c => c.id);
+    await act(who, { type: 'discard', cardIds: ids });
+    s = await state(A);
+    lastVer = -1; stuck = 0;
+    continue;
+  }
   const cur = s.seats[s.turnIndex];
   const p = cur.id === A.playerId ? A : B;
   const sp = await state(p);
