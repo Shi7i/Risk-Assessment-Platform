@@ -52,6 +52,7 @@ const dutyName = k => T.roles?.[k]?.name || k;
 const cardName = c => c?.type === 'equip' ? eqName(c.equip) : (T.cards?.[c?.type]?.name || c?.type || '条目');
 const validDuty = v => (typeof v === 'string' && DUTY_KEYS.includes(v)) ? v : null;
 function handLimitFor(p) {
+  // 设计多摸一张必须配一格容量，否则起手 3 张时摸不满，职能等于失效
   return G.handLimit + (p.duty === 'design' ? 1 : 0) + (p.equip?.includes('extra_slot') ? 1 : 0);
 }
 function shuffled(a) {
