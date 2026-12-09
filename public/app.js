@@ -13,14 +13,15 @@ const CARD = {
   retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
   expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
   incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' },
-  query: { name: '集中质询', desc: '对所有其他协作者发起质询，每人须提交一张追加需求，否则缓冲 -1' },
-  sweep: { name: '全域排查', desc: '对所有其他协作者发起排查，每人须出示一张风险兜底，否则缓冲 -1' }
+  query: { name: '集中质询', desc: '对所有其他协作者按座位顺序逐个问询：提交一张追加需求可规避，也可选择不出，缓冲 -1' },
+  sweep: { name: '全域排查', desc: '对所有其他协作者按座位顺序逐个问询：出示一张风险兜底可规避，也可选择不出，缓冲 -1' }
 };
 const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'];
 let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
 let state = null;
 let selected = null;
 let discardSel = [];   // 弃牌阶段多选集合，只存本机，不参与任何判定
+let pendingKey = '';   // 当前窗口的识别标记：换了窗口才解除按钮的「已点过一次」
 let es = null;
 let hb = null;
 let titles = { neutral: '迭代风险评审 / 处置队列', disguise: '研发效能周报 · 2026-W48 | 内部看板' };
@@ -57,7 +58,14 @@ const UI_TEXT = {
     rebutAsk: '有锦囊待结算，是否驳回',
     rebutUse: '复核驳回',
     rebutPass: '不作处理',
-    rebutWait: '有锦囊待结算，等待回复'
+    rebutWait: '有锦囊待结算，等待回复',
+    massTitle: '群体核查待响应',
+    massAsk: '{a} 发起的「{c}」轮到你：提交一张「{need}」可规避本次缓冲 -1，也可以选择不出',
+    massAskNone: '{a} 发起的「{c}」轮到你：手里没有「{need}」，只能选择不出，缓冲 -1',
+    massUse: '提交{need}',
+    massSkip: '不出，缓冲 -1',
+    massWaiting: '你发起的「{c}」正在核查 {t}',
+    massWatching: '{a} 发起的「{c}」正在核查 {t}'
   }
 };
 // 大厅新增文案集中在此，config.json 的 TEXT.bots 可整组覆盖（页面不引入游戏词）
@@ -312,15 +320,31 @@ function render(s) {
   const myHandCards = s.you?.hand || [];
   const iHoldPush = myHandCards.some(c => c.type === 'push');
   const iHoldRebuttal = myHandCards.some(c => c.type === 'rebut');
+  // 群体核查：集中质询要追加需求、全域排查要风险兜底；手里有没有这张牌决定「提交」可不可点
+  const massNeed = pd?.cardType === 'sweep' ? 'shield' : 'push';
+  const massCardName = CARD[pd?.cardType]?.name || '';
+  const massNeedName = CARD[massNeed]?.name || '';
+  const iHoldMass = myHandCards.some(c => c.type === massNeed);
   $('pending').hidden = !pd;
   $('pending-title').textContent = kind === 'duel' ? UI_TEXT.response.duelTitle
-    : kind === 'rebut' ? UI_TEXT.response.rebutTitle : UI_TEXT.response.title;
+    : kind === 'rebut' ? UI_TEXT.response.rebutTitle
+      : kind === 'mass' ? UI_TEXT.response.massTitle : UI_TEXT.response.title;
+  // 窗口换了才解除「已点过一次」：群体核查是连续开窗，中间不经过「无窗口」态，
+  // 只靠关闭时复位会让下一扇窗的按钮一直灰着
+  const pendKey = pd ? `${pd.kind}:${pd.attackerId}:${pd.targetId}:${pd.endsAt}` : '';
+  if (pendKey !== pendingKey) {
+    pendingKey = pendKey;
+    $('btn-shield-use').disabled = false;
+    $('btn-shield-skip').disabled = false;
+  }
   if (pd) {
     // 两枚按钮复用：文案随窗口类型切换，主次仍靠字数差
     $('btn-shield-use').textContent = kind === 'duel' ? UI_TEXT.response.duelCard
-      : kind === 'rebut' ? UI_TEXT.response.rebutUse : UI_TEXT.response.use;
+      : kind === 'rebut' ? UI_TEXT.response.rebutUse
+        : kind === 'mass' ? fill(UI_TEXT.response.massUse, { need: massNeedName }) : UI_TEXT.response.use;
     $('btn-shield-skip').textContent = kind === 'duel' ? UI_TEXT.response.duelYield
-      : kind === 'rebut' ? UI_TEXT.response.rebutPass : UI_TEXT.response.skip;
+      : kind === 'rebut' ? UI_TEXT.response.rebutPass
+        : kind === 'mass' ? UI_TEXT.response.massSkip : UI_TEXT.response.skip;
     let text;
     if (kind === 'duel') {
       // 正文也按当前轮应战方判定：应战方看到「轮到你应战」，发起方看到等待句，第三人看到旁观句
@@ -333,6 +357,14 @@ function render(s) {
       // 发起方不看问句：服务端本就不让它驳回自己的锦囊
       text = (iHoldRebuttal && !isAttacker)
         ? fill(UI_TEXT.response.rebutAsk, {}) : UI_TEXT.response.rebutWait;
+    } else if (kind === 'mass') {
+      // 群体核查：轮到谁，谁就看到问句；没有抵扣牌时只给「不出」一条路
+      text = isTarget
+        ? fill(iHoldMass ? UI_TEXT.response.massAsk : UI_TEXT.response.massAskNone,
+          { a: pAttacker?.name || '—', c: massCardName, need: massNeedName })
+        : isAttacker
+          ? fill(UI_TEXT.response.massWaiting, { c: massCardName, t: pTarget?.name || '—' })
+          : fill(UI_TEXT.response.massWatching, { a: pAttacker?.name || '—', c: massCardName, t: pTarget?.name || '—' });
     } else if (isTarget) {
       // 二选一，判据只有服务端算好的 dmg：> 0 说这次扣几点，=== 0 说这次本来就能挡下
       text = pd.dmg > 0
@@ -346,19 +378,18 @@ function render(s) {
     $('pending-text').textContent = text;
   } else {
     $('pending-text').textContent = '';
-    // 窗口关闭后解除两枚按钮的「已点过一次」状态，下一次问询才能再点
-    $('btn-shield-use').disabled = false;
-    $('btn-shield-skip').disabled = false;
   }
-  // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；
+  // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；群体核查→被轮到的目标；
   // 驳回→手上真有驳回且不是发起方的人（服务端也不让发起方驳回自己的锦囊）
   const canAnswer = kind === 'shield' ? isTarget
     : kind === 'duel' ? isDuelResponder
-      : (kind === 'rebut' && iHoldRebuttal && !isAttacker);
+      : kind === 'mass' ? isTarget
+        : (kind === 'rebut' && iHoldRebuttal && !isAttacker);
   $('btn-shield-use').hidden = !canAnswer;
   $('btn-shield-skip').hidden = !canAnswer;
-  // 手牌没有追加需求时「打出追加需求」不可点：服务端同样会拒，前端只做可达性提示
+  // 手牌没有对应牌时主按钮不可点：服务端同样会拒，前端只做可达性提示
   if (pd && kind === 'duel') $('btn-shield-use').disabled = !iHoldPush;
+  if (pd && kind === 'mass') $('btn-shield-use').disabled = !iHoldMass;
   tickPendingCountdown();
 
   const dm = ROLES[s.you?.duty] || { name: '—', note: '常驻：待分配' };

@@ -25,6 +25,8 @@ const randCode = (n = 5) => Array.from({ length: n }, () => CODE[Math.floor(Math
 const CARD_TYPES = Object.keys(CFG.DECK);
 // 可被复核驳回的锦囊：配备与四种基础牌不走复核驳回窗口（群体锦囊 query/sweep 同属锦囊）
 const REBUTTABLE = new Set(['duel', 'teardown', 'steal', 'budget', 'retro', 'expose', 'incident', 'query', 'sweep']);
+// 群体锦囊逐个核查时用来抵扣的那张牌：集中质询要追加需求，全域排查要风险兜底
+const MASS_NEED = { query: 'push', sweep: 'shield' };
 const DUTY_KEYS = Object.keys(T.roles || {});
 const EQUIP_KEYS = Object.keys(T.equips || {});
 
@@ -127,6 +129,7 @@ function publicState(room, viewerId) {
         kind: room.pending.kind,
         attackerId: room.pending.attackerId,
         targetId: room.pending.targetId,
+        cardType: room.pending.cardType,
         dmg: room.pending.dmg,
         endsAt: room.pending.endsAt,
         // 需求探讨当前轮由谁应战：奇数轮目标、偶数轮发起方。前端据此只给应战方显示动作按钮
@@ -412,6 +415,7 @@ function settleWindow(room, pd, resp, reason) {
   cancelPending(room);
   if (pd.kind === 'duel') { resolveDuel(room, pd, resp, reason); return; }
   if (pd.kind === 'rebut') { resolveRebuttal(room, pd, resp, reason); return; }
+  if (pd.kind === 'mass') { resolveMass(room, pd, resp, reason); return; }
   resolvePush(room, pd, !!(resp && resp.use), reason);
   afterPushSettled(room);
 }
@@ -478,6 +482,62 @@ function resolveRebuttal(room, pd, resp, reason) {
   if (reason === 'timeout') log(room, `「${cardName({ type: pd.cardType })}」未在时限内被驳回，照常结算`, pd.attackerId);
   if (!attacker || !attacker.alive) { afterPushSettled(room); return; }
   resolveCard(room, attacker, pd);
+}
+
+// 群体锦囊：按座位顺序逐个开窗，由被核查者自己决定出牌抵扣还是硬吃；队列走完才收尾
+function startMassCheck(room, p, t) {
+  const queue = room.seats.filter(id => id !== p.id && room.players.get(id)?.alive);
+  log(room, `${p.name} 发起「${cardName({ type: t })}」，按座位顺序逐个核查`, p.id);
+  advanceMass(room, p, t, queue);
+}
+
+// 队列推进：跳过已离席 / 已出局者；中途分出胜负就立刻收束，不再给剩下的人开窗
+function advanceMass(room, attacker, t, queue) {
+  const winner = checkWin(room);
+  if (winner) { finish(room, winner); return; }
+  while (queue.length) {
+    const q = room.players.get(queue.shift());
+    if (!q || !q.alive) continue;
+    const pd = { kind: 'mass', attackerId: attacker.id, targetId: q.id, cardType: t, dmg: 1, queue };
+    openWindow(room, pd);
+    if (q.bot) scheduleBotResponse(room, pd);
+    return;
+  }
+  log(room, `${attacker.name} 发起的「${cardName({ type: t })}」全场核查完成`, attacker.id);
+  settleCardTail(room, attacker, t);
+}
+
+// 单个目标的核查结果：出牌抵扣 / 不出或超时扣缓冲 / 离席作废，之后交给队列推进
+function resolveMass(room, pd, resp, reason) {
+  const attacker = room.players.get(pd.attackerId);
+  const t = pd.cardType;
+  const need = MASS_NEED[t];
+  const needName = cardName({ type: need });
+  const tname = cardName({ type: t });
+  const q = room.players.get(pd.targetId);
+  if (!attacker) { afterPushSettled(room); return; }
+
+  if (!q || !q.alive || reason === 'void') {
+    if (q) log(room, `${q.name} 已离席，本次核查作废`, q.id);
+  } else if (resp?.use && q.hand.some(c => c.type === need)) {
+    q.hand.splice(q.hand.findIndex(c => c.type === need), 1);
+    log(room, `${q.name} 提交「${needName}」应对「${tname}」，缓冲未扣减`, q.id);
+  } else {
+    q.hp = Math.max(0, q.hp - 1);
+    log(room, `${q.name} ${reason === 'timeout' ? '未在时限内响应，' : ''}未提交${needName}，「${tname}」命中缓冲 -1`, q.id);
+    // 行政受击补查阅：与追加需求共用同一语义，每顺位 1 次
+    if (q.duty === 'admin' && !q.turnFlags?.adminDraw && q.hand.length < handLimitFor(q)) {
+      q.turnFlags = q.turnFlags || {};
+      q.turnFlags.adminDraw = true;
+      q.hand.push(drawCard(q));
+      log(room, `${q.name} 依职能「${dutyName('admin')}」补查阅一条`, q.id);
+    }
+    if (q.hp === 0) {
+      q.alive = false;
+      log(room, T.exitNotice.replace(/\{name\}/g, q.name), q.id);
+    }
+  }
+  advanceMass(room, attacker, t, pd.queue);
 }
 
 // 单张牌的效果本体：需求探讨在开窗处返回（收尾等窗口关闭），其余结算后统一收尾
@@ -579,35 +639,9 @@ function resolveCard(room, p, info) {
       log(room, `${p.name} 给 ${target.name} 登记线上事故，其下个顺位开始时判定`, p.id);
     }
   } else if (t === 'query' || t === 'sweep') {
-    // 群体锦囊：集中质询需交追加需求，全域排查需交风险兜底。
-    // 与当面复盘一致走即时结算（房间级唯一窗口不并存），对全场其他存活者逐一核查：
-    // 持有对应材料者自动提交 1 张抵扣，否则缓冲 -1；两种结果都写动态，牌不白打。
-    const need = t === 'query' ? 'push' : 'shield';
-    const needName = t === 'query' ? '追加需求' : '风险兜底';
-    const tname = cardName({ type: t });
-    for (const q of room.seats.map(id => room.players.get(id))) {
-      if (!q || !q.alive || q.id === p.id) continue;
-      const idx = q.hand.findIndex(c => c.type === need);
-      if (idx >= 0) {
-        q.hand.splice(idx, 1);
-        log(room, `${q.name} 提交「${needName}」应对「${tname}」，缓冲未扣减`, q.id);
-        continue;
-      }
-      q.hp = Math.max(0, q.hp - 1);
-      log(room, `${q.name} 未提交${needName}，「${tname}」命中缓冲 -1`, q.id);
-      // 行政受击补查阅：与追加需求共用同一语义，每顺位 1 次
-      if (q.duty === 'admin' && !q.turnFlags?.adminDraw && q.hand.length < handLimitFor(q)) {
-        q.turnFlags = q.turnFlags || {};
-        q.turnFlags.adminDraw = true;
-        q.hand.push(drawCard(q));
-        log(room, `${q.name} 依职能「${dutyName('admin')}」补查阅一条`, q.id);
-      }
-      if (q.hp === 0) {
-        q.alive = false;
-        log(room, T.exitNotice.replace(/\{name\}/g, q.name), q.id);
-      }
-    }
-    log(room, `${p.name} 发起「${tname}」，全场核查完成`, p.id);
+    // 群体锦囊：不在这里一次算完，改为按座位顺序逐个开窗，由本人决定是否出牌抵扣
+    startMassCheck(room, p, t);
+    return;
   } else if (t === 'steal') {
     if (target) {
       const handOk = target.hand.length > 0, eqOk = (target.equip || []).length > 0;
@@ -806,6 +840,11 @@ function applyIntent(room, p, intent) {
     if (room.pending) {
       if (room.pending.attackerId === p.id) return { status: 409, error: 'PENDING' };
       if (room.pending.kind === 'shield' && room.pending.targetId === p.id) settleWindow(room, room.pending, { use: false }, 'void');
+      // 群体核查被轮到的人离席：本次核查作废，队列里剩下的自己一并剔除
+      else if (room.pending.kind === 'mass' && room.pending.targetId === p.id) {
+        room.pending.queue = room.pending.queue.filter(id => id !== p.id);
+        settleWindow(room, room.pending, { use: false }, 'void');
+      }
       // 需求探讨的被指定方离席：窗口连同讨论一起作废，不折算伤害
       else if (room.pending.kind === 'duel' && room.pending.targetId === p.id) cancelPending(room);
     }
@@ -873,6 +912,17 @@ function applyIntent(room, p, intent) {
       if (action !== 'rebut' && action !== 'pass') return { status: 400, error: 'BAD_VALUE' };
       if (!p.hand.some(c => c.type === 'rebut')) return { status: 403, error: 'NOT_HOLDER' };
       settleWindow(room, pd, { action, actorId: p.id }, action === 'rebut' ? 'used' : 'skipped');
+      return { status: 200, ok: true };
+    }
+
+    if (pd.kind === 'mass') {
+      if (p.id !== pd.targetId) return { status: 403, error: 'NOT_TARGET' };
+      if (typeof intent.use !== 'boolean') return { status: 400, error: 'BAD_VALUE' };
+      const need = MASS_NEED[pd.cardType];
+      if (intent.use && !p.hand.some(c => c.type === need)) {
+        return { status: 409, error: need === 'push' ? 'NO_PUSH' : 'NO_SHIELD' };
+      }
+      settleWindow(room, pd, { use: intent.use }, intent.use ? 'used' : 'skipped');
       return { status: 200, ok: true };
     }
 
@@ -1158,6 +1208,15 @@ function scheduleBotResponse(room, pd) {
       if (!holder) return;
       const use = pd.targetId === holder.id;
       settleWindow(room, pd, { action: use ? 'rebut' : 'pass', actorId: holder.id }, use ? 'used' : 'skipped');
+      return;
+    }
+
+    if (pd.kind === 'mass') {
+      // 群体核查：补齐席位与原自动结算同判据——有抵扣牌就出，没有就硬吃
+      const q = room.players.get(pd.targetId);
+      if (!q || !q.bot || !q.alive) return;
+      const use = q.hand.some(c => c.type === MASS_NEED[pd.cardType]);
+      settleWindow(room, pd, { use }, use ? 'used' : 'skipped');
       return;
     }
 

@@ -250,8 +250,8 @@ const T = CFG.TEXT;
     check('S1 两端看到的 pending 一致', JSON.stringify(as.pending) === JSON.stringify(bs.pending));
     const span = as.pending ? as.pending.endsAt - as.serverTime : -1;
     check('S1 截止时刻 = 服务端时钟 + 10 秒', span > 9500 && span <= 10000, `span=${span}`);
-    check('S1 pending 只带五个字段（kind + 归属 / 扣减 / 截止，不下发 cardId / round）',
-      Object.keys(as.pending).sort().join(',') === 'attackerId,dmg,endsAt,kind,targetId'
+    check('S1 pending 只带六个字段（kind + 归属 / 牌型 / 扣减 / 截止，不下发 cardId / round）',
+      Object.keys(as.pending).sort().join(',') === 'attackerId,cardType,dmg,endsAt,kind,targetId'
       && as.pending.kind === 'shield',
       Object.keys(as.pending).join(','));
     check('S1 pending.dmg 是创建时算好的扣减点数', Number.isInteger(as.pending.dmg) && as.pending.dmg >= 0,
@@ -860,10 +860,11 @@ async function pushWithWine(room, A, B, needArmor) {
 
   const keys = ['title', 'seconds', 'prompt', 'guardHint', 'waiting', 'watching',
     'use', 'skip', 'usedLog', 'skippedLog', 'timeoutLog', 'voidLog',
-    'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutUse', 'rebutPass'];
-  check('T TEXT.response 18 个键齐全且无第 19 键',
+    'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutUse', 'rebutPass',
+    'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching'];
+  check('T TEXT.response 25 个键齐全且无第 26 键',
     keys.every(k => typeof cfg.TEXT.response?.[k] === 'string')
-    && Object.keys(cfg.TEXT.response).length === 18,
+    && Object.keys(cfg.TEXT.response).length === 25,
     Object.keys(cfg.TEXT.response).join(','));
   check('T 占位符各司其职（seconds={s} / prompt={a}{dmg} / waiting={t} / watching={a}{t}）',
     cfg.TEXT.response.seconds.includes('{s}')
