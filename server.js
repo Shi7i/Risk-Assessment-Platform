@@ -23,8 +23,8 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 const randCode = (n = 5) => Array.from({ length: n }, () => CODE[Math.floor(Math.random() * CODE.length)]).join('');
 
 const CARD_TYPES = Object.keys(CFG.DECK);
-// 可被复核驳回的七种锦囊：配备与四种基础牌不走复核驳回窗口
-const REBUTTABLE = new Set(['duel', 'teardown', 'steal', 'budget', 'retro', 'expose', 'incident']);
+// 可被复核驳回的锦囊：配备与四种基础牌不走复核驳回窗口（群体锦囊 query/sweep 同属锦囊）
+const REBUTTABLE = new Set(['duel', 'teardown', 'steal', 'budget', 'retro', 'expose', 'incident', 'query', 'sweep']);
 const DUTY_KEYS = Object.keys(T.roles || {});
 const EQUIP_KEYS = Object.keys(T.equips || {});
 
@@ -55,6 +55,16 @@ function handLimitFor(p) {
   // 设计多摸一张必须配一格容量，否则起手 3 张时摸不满，职能等于失效
   return G.handLimit + (p.duty === 'design' ? 1 : 0) + (p.equip?.includes('extra_slot') ? 1 : 0);
 }
+// 缓冲上限按职能派生：行政 4 点（多承受一次），其余沿用全局 3 点。
+// 唯一的派生入口，起手 / 治疗 / 复盘 / 判出局都走这里，避免写死 3 造成漂移。
+function maxHpFor(p) {
+  return G.maxHp + (p?.duty === 'admin' ? 1 : 0);
+}
+// 诸葛连弩：在册即追加需求不再受「每顺位 1 次」限制。唯一判据入口，出牌校验与补齐席位都读它。
+// 注意：连弩只解「杀」的次数限制，不解加急交办（酒）的每顺位一次。
+function crossbowOn(p) {
+  return !!(p?.equip || []).includes('crossbow');
+}
 function shuffled(a) {
   const r = a.slice();
   for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; }
@@ -64,7 +74,7 @@ function shuffled(a) {
 function makeRoom(id) {
   return {
     id, players: new Map(), seats: [], phase: 'lobby', turnIndex: 0,
-    playsLeft: 0, winner: null, version: 0, log: [],
+    playsLeft: 0, playsUsed: 0, winner: null, version: 0, log: [],
     streams: new Set(), createdAt: now(), startedAt: 0,
     soloTimer: null, soloTimerEndsAt: 0, resetTimer: null,
     // 受击响应窗口：房间级唯一状态 + 唯一句柄，不并存
@@ -93,10 +103,19 @@ function hostIdOf(room) {
 
 function publicState(room, viewerId) {
   const me = room.players.get(viewerId);
+  const isMine = !!(me && me.id === room.seats[room.turnIndex]);
+  const crossbow = isMine && crossbowOn(me);
   return {
     batchId: room.id, version: room.version, phase: room.phase,
     turnIndex: room.turnIndex,
-    playsLeft: me && me.id === room.seats[room.turnIndex] ? room.playsLeft : 0,
+    // 出牌张数不设限（原规则：除追加需求外不限次）。playsLeft 只是防跑飞的硬上限余量，
+    // 正常顺位远到不了，客户端不再据此拦出牌。
+    playsLeft: isMine ? Math.max(0, room.playsLeft) : 0,
+    playsUsed: isMine ? room.playsUsed : 0,
+    // 本顺位真正的额度：追加需求（杀）1 次、加急交办（酒）1 次；连弩在册时追加需求不限
+    pushLeft: isMine ? (crossbow ? 0 : (me.turnFlags?.pushUsed ? 0 : 1)) : 0,
+    pushUnlimited: crossbow,
+    wineLeft: isMine ? (me.turnFlags?.wineUsed ? 0 : 1) : 0,
     winner: room.winner,
     serverTime: now(),
     botsEnabled: room.botsEnabled,
@@ -117,7 +136,7 @@ function publicState(room, viewerId) {
     seats: room.seats.map(id => {
       const p = room.players.get(id);
       return {
-        id: p.id, name: p.name, hp: p.hp, alive: p.alive,
+        id: p.id, name: p.name, hp: p.hp, maxHp: maxHpFor(p), alive: p.alive,
         handCount: p.hand.length, bot: p.bot,
         duty: p.duty || null, dutyChoice: p.dutyChoice || null,
         equip: (p.equip || []).slice(),
@@ -128,6 +147,7 @@ function publicState(room, viewerId) {
       id: me.id, duty: me.duty || null, dutyChoice: me.dutyChoice || null,
       hp: me.hp,
       pushUsed: !!me.turnFlags?.pushUsed,   // 本顺位是否已用过追加需求
+      wineUsed: !!me.turnFlags?.wineUsed,   // 本顺位是否已用过加急交办
       equip: (me.equip || []).slice(), handLimit: handLimitFor(me),
       hand: me.hand.map(c => ({ id: c.id, type: c.type, equip: c.equip }))
     } : null,
@@ -168,6 +188,7 @@ function resetToLobby(room) {
   room.winner = null;
   room.turnIndex = 0;
   room.playsLeft = 0;
+  room.playsUsed = 0;
   room.startedAt = 0;
   room.discard = null;     // 待弃状态不跨局残留
   const stamp = now();
@@ -242,10 +263,12 @@ function prepareTurn(room) {
   const p = currentPlayer(room);
   if (!p || !p.alive) return null;
   p.turnFlags = {};                        // 「本顺位首次」类常驻能力的计数归零
-  room.playsLeft = G.playPerTurn
-    + (p.equip?.includes('crossbow') ? 1 : 0);   // 并行处置：本顺位多一次处置
-  // 经理职能：低缓冲且手里没有兜底时补一张手牌，用不用仍由响应方决定；已有兜底或手牌已满不补
-  if (p.duty === 'manager' && p.hp <= 1
+  // 出牌张数不设限：只留一个防跑飞的硬上限，正常顺位（手牌上限 5 + 各职能补查阅）远到不了。
+  // 单纯异常自愈，不再充当「每顺位只能打 N 张」的规则。
+  room.playsLeft = G.maxPlaysPerTurn;
+  room.playsUsed = 0;                      // 仅用于观测：本顺位实际打出了多少张
+  // 经理职能：缓冲 ≤2 且手里没有兜底时补一张手牌，用不用仍由响应方决定；已有兜底或手牌已满不补
+  if (p.duty === 'manager' && p.hp <= 2
     && !p.hand.some(c => c.type === 'shield') && p.hand.length < handLimitFor(p)) {
     p.hand.push({ id: 'c' + (++cardSeq), type: 'shield' });
     log(room, `${p.name} 依职能「${dutyName('manager')}」补一张风险兜底`, p.id);
@@ -467,13 +490,19 @@ function resolveCard(room, p, info) {
   if (t === 'equip') {
     const key = info.equipKey || pick(EQUIP_KEYS);
     equipTo(room, p, key);
-    // 并行处置：本顺位起额度 +2（打出当顺位即生效，之后每个顺位开始时再加）
-    if (key === 'crossbow') room.playsLeft += 1;
   } else if (t === 'push') {
     resolvePush(room, { attackerId: p.id, targetId: info.targetId }, false, 'sync');
   } else if (t === 'heal') {
-    p.hp = Math.min(G.maxHp, p.hp + 1);
-    log(room, `${p.name} 申请资源补位`, p.id);
+    // 满缓冲时这张牌原本零效果；改为补查阅一条，保证打出的每张牌都有收益
+    if (p.hp < maxHpFor(p)) {
+      p.hp = Math.min(maxHpFor(p), p.hp + 1);
+      log(room, `${p.name} 申请资源补位，缓冲 +1`, p.id);
+    } else if (p.hand.length < handLimitFor(p)) {
+      p.hand.push(drawCard(p));
+      log(room, `${p.name} 缓冲已满，资源补位转为补查阅一条`, p.id);
+    } else {
+      log(room, `${p.name} 缓冲与待处置卡均已满，资源补位未产生收益`, p.id);
+    }
   } else if (t === 'wine') {
     p.turnFlags = p.turnFlags || {};
     p.turnFlags.wine = (p.turnFlags.wine || 0) + 1;
@@ -503,7 +532,9 @@ function resolveCard(room, p, info) {
         const key = target.equip.splice(eqIndex, 1)[0];
         log(room, `${p.name} 撤回 ${target.name} 的排期，其配备「${eqName(key)}」已撤下`, p.id);
       } else {
-        log(room, `${p.name} 对 ${target.name} 撤回排期时暂无可撤回条目`, p.id);
+        // 目标空手空配备时原本零效果；改为发起方补查阅一条，牌不白打
+        if (p.hand.length < handLimitFor(p)) p.hand.push(drawCard(p));
+        log(room, `${p.name} 对 ${target.name} 撤回排期时暂无可撤回条目，改由批次补查阅一条`, p.id);
       }
     }
   } else if (t === 'budget') {
@@ -515,10 +546,13 @@ function resolveCard(room, p, info) {
     }
     log(room, `${p.name} 申请预算追加，补查 ${n} 条待处置卡${n < 2 ? '（已达上限）' : ''}`, p.id);
   } else if (t === 'retro') {
+    let healed = 0;
     for (const q of room.players.values()) {
-      if (q.alive) q.hp = Math.min(G.maxHp, q.hp + 1);
+      if (q.alive && q.hp < maxHpFor(q)) { q.hp = Math.min(maxHpFor(q), q.hp + 1); healed++; }
     }
-    log(room, `${p.name} 发起团队复盘，仍在评审的协作者缓冲 +1`, p.id);
+    // 全员满缓冲时原本零效果；改为发起方补查阅一条
+    if (!healed && p.hand.length < handLimitFor(p)) p.hand.push(drawCard(p));
+    log(room, `${p.name} 发起团队复盘，${healed ? '仍在评审的协作者缓冲 +1' : '全员缓冲已满，发起方补查阅一条'}`, p.id);
   } else if (t === 'expose') {
     if (target) {
       if (target.hand.length) {
@@ -534,7 +568,9 @@ function resolveCard(room, p, info) {
           }
         }
       } else {
-        log(room, `${p.name} 对 ${target.name} 当面复盘时对方没有待处置卡`, p.id);
+        // 对方空手时原本零效果；改为发起方补查阅一条
+        if (p.hand.length < handLimitFor(p)) p.hand.push(drawCard(p));
+        log(room, `${p.name} 对 ${target.name} 当面复盘时对方没有待处置卡，改由批次补查阅一条`, p.id);
       }
     }
   } else if (t === 'incident') {
@@ -542,6 +578,36 @@ function resolveCard(room, p, info) {
       target.incident = true;
       log(room, `${p.name} 给 ${target.name} 登记线上事故，其下个顺位开始时判定`, p.id);
     }
+  } else if (t === 'query' || t === 'sweep') {
+    // 群体锦囊：集中质询需交追加需求，全域排查需交风险兜底。
+    // 与当面复盘一致走即时结算（房间级唯一窗口不并存），对全场其他存活者逐一核查：
+    // 持有对应材料者自动提交 1 张抵扣，否则缓冲 -1；两种结果都写动态，牌不白打。
+    const need = t === 'query' ? 'push' : 'shield';
+    const needName = t === 'query' ? '追加需求' : '风险兜底';
+    const tname = cardName({ type: t });
+    for (const q of room.seats.map(id => room.players.get(id))) {
+      if (!q || !q.alive || q.id === p.id) continue;
+      const idx = q.hand.findIndex(c => c.type === need);
+      if (idx >= 0) {
+        q.hand.splice(idx, 1);
+        log(room, `${q.name} 提交「${needName}」应对「${tname}」，缓冲未扣减`, q.id);
+        continue;
+      }
+      q.hp = Math.max(0, q.hp - 1);
+      log(room, `${q.name} 未提交${needName}，「${tname}」命中缓冲 -1`, q.id);
+      // 行政受击补查阅：与追加需求共用同一语义，每顺位 1 次
+      if (q.duty === 'admin' && !q.turnFlags?.adminDraw && q.hand.length < handLimitFor(q)) {
+        q.turnFlags = q.turnFlags || {};
+        q.turnFlags.adminDraw = true;
+        q.hand.push(drawCard(q));
+        log(room, `${q.name} 依职能「${dutyName('admin')}」补查阅一条`, q.id);
+      }
+      if (q.hp === 0) {
+        q.alive = false;
+        log(room, T.exitNotice.replace(/\{name\}/g, q.name), q.id);
+      }
+    }
+    log(room, `${p.name} 发起「${tname}」，全场核查完成`, p.id);
   } else if (t === 'steal') {
     if (target) {
       const handOk = target.hand.length > 0, eqOk = (target.equip || []).length > 0;
@@ -605,6 +671,14 @@ function resolvePush(room, pd, use, reason) {
     const si = target.hand.findIndex(c => c.type === 'shield');
     target.hand.splice(si, 1);    // 恰好 -1 张，取首位保证可复现
     log(room, T.response.usedLog.replace(/\{name\}/g, target.name), target.id);
+    // 经理职能：用兜底抵消成功后补查阅一条（每顺位 1 次，受上限约束）
+    if (target.duty === 'manager' && !target.turnFlags?.managerCounterDraw
+      && target.hand.length < handLimitFor(target)) {
+      target.turnFlags = target.turnFlags || {};
+      target.turnFlags.managerCounterDraw = true;
+      target.hand.push(drawCard(target));
+      log(room, `${target.name} 依职能「${dutyName('manager')}」抵消成功后补查阅一条`, target.id);
+    }
     return;
   }
 
@@ -632,13 +706,14 @@ function resolvePush(room, pd, use, reason) {
     log(room, tpl.replace(/\{name\}/g, target.name).replace(/\{dmg\}/g, String(dmg)), target.id);
   }
 
-  // 6 开发攻坚回报：自己打出的追加需求实际扣减对方缓冲后，补查阅一条
-  //   （发起方侧、受上限约束，本顺位至多一次；与行政的受击侧补查阅互为攻防对位）
-  if (attacker?.duty === 'dev' && !attacker.turnFlags?.devDraw && attacker.hand.length < handLimitFor(attacker)) {
+  // 6 开发攻坚回报：每次由自己打出且实际扣减对方缓冲的追加需求，都补查阅一条
+  //   （发起方侧、受上限约束，本顺位至多 2 次；与行政的受击侧补查阅互为攻防对位）
+  const devDraws = attacker?.turnFlags?.devDraws || 0;
+  if (attacker?.duty === 'dev' && devDraws < 2 && attacker.hand.length < handLimitFor(attacker)) {
     attacker.turnFlags = attacker.turnFlags || {};
-    attacker.turnFlags.devDraw = true;
+    attacker.turnFlags.devDraws = devDraws + 1;
     attacker.hand.push(drawCard(attacker));
-    log(room, `${attacker.name} 依职能「${dutyName('dev')}」补查阅一条`, attacker.id);
+    log(room, `${attacker.name} 依职能「${dutyName('dev')}」补查阅一条（本顺位第 ${devDraws + 1} 次）`, attacker.id);
   }
 
   // 7 行政补查阅：只在实际扣了缓冲的分支触发
@@ -842,7 +917,7 @@ function applyIntent(room, p, intent) {
     return { status: 200, ok: true };
   }
 
-  // 主动撤下在册配备：playing 阶段随时可撤，不消耗本顺位处置额度
+  // 主动撤下在册配备：playing 阶段随时可撤，不占本顺位额度
   if (type === 'unequip') {
     if (room.phase !== 'playing') return { status: 409, error: 'PHASE_MISMATCH' };
     if (room.pending) return { status: 409, error: 'PENDING' };
@@ -867,8 +942,11 @@ function applyIntent(room, p, intent) {
     if (card.type === 'shield') return { status: 409, error: 'NOT_PLAYABLE' };
     // 复核驳回同理：只在锦囊结算前的窗口里响应，不进主动出牌路径
     if (card.type === 'rebut') return { status: 409, error: 'NOT_PLAYABLE' };
-    // 追加需求每顺位限一次；需求探讨里的应战出牌不走 play 分支，不受此限
-    if (card.type === 'push' && p.turnFlags?.pushUsed) return { status: 409, error: 'PUSH_USED' };
+    // 原规则：除追加需求（杀）与加急交办（酒）外，出牌张数不限。
+    // 追加需求每顺位 1 次，诸葛连弩在册时解禁；需求探讨应战、集中质询提交走独立路径，不占此额度。
+    if (card.type === 'push' && p.turnFlags?.pushUsed && !crossbowOn(p)) return { status: 409, error: 'PUSH_USED' };
+    // 加急交办每顺位 1 次（连弩不解禁）：它只改下一张追加需求的数值，叠多层会直接崩盘
+    if (card.type === 'wine' && p.turnFlags?.wineUsed) return { status: 409, error: 'WINE_USED' };
 
     // 需要指定对象的条目；临时调用在未选对象时由服务端随机挑一个可调用者兜底
     const needTarget = ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
@@ -898,6 +976,7 @@ function applyIntent(room, p, intent) {
     if (card.type === 'push' && target.alive && target.hand.some(c => c.type === 'shield')) {
       p.hand = p.hand.filter(c => c.id !== card.id);
       room.playsLeft--;
+      room.playsUsed++;
       p.turnFlags.pushUsed = true;   // 与同步路径同一处记账，每顺位恰好一次
       const pd = { kind: 'shield', attackerId: p.id, targetId: target.id, cardType: 'push' };
       pd.dmg = predictDmg(room, pd);   // 只在创建时算一次：窗口内无意图可改数值，与结算恒等
@@ -909,7 +988,9 @@ function applyIntent(room, p, intent) {
 
     p.hand = p.hand.filter(c => c.id !== card.id);
     room.playsLeft--;
+    room.playsUsed++;
     if (card.type === 'push') p.turnFlags.pushUsed = true;
+    if (card.type === 'wine') p.turnFlags.wineUsed = true;
 
     const info = {
       cardType: card.type, targetId: target?.id || null,
@@ -963,7 +1044,7 @@ function start(room) {
     p.equip = [];
     p.turnFlags = {};
     p.incident = false;
-    p.hp = G.maxHp;
+    p.hp = maxHpFor(p);   // 行政起始缓冲 4 点，其余 3 点
     p.hand = [];
     for (let k = 0; k < G.initialHand; k++) p.hand.push(drawCard(p));
     p.alive = true;
@@ -1015,29 +1096,36 @@ function scheduleBot(room, p) {
     const step = () => {
       if (room.phase !== 'playing' || !p.alive || currentPlayer(room)?.id !== p.id) return;
       if (room.pending) return;   // 等待对方响应期间不尝试出牌，避免连吃 409 空转
-      if (room.playsLeft > 0 && guard++ < 8) {
+      // 出牌张数不再由额度限制，这里按步数自限：24 步足够把一手牌加补查阅打完，纯防死循环
+      if (room.playsLeft > 0 && guard++ < 24) {
         const targets = room.seats.map(id => room.players.get(id)).filter(q => q.alive && q.id !== p.id);
         // 兜底与复核驳回都只能在窗口里响应，补齐席位不从手牌里主动打出
         const playable = p.hand.filter(c => c.type !== 'shield' && c.type !== 'rebut');
-        // 追加需求本顺位已用过就不再列入候选
-        const usable = p.turnFlags?.pushUsed ? playable.filter(c => c.type !== 'push') : playable;
+        // 本顺位额度已用完的牌不再列入候选：追加需求（连弩在册除外）与加急交办各 1 次
+        const usable = playable.filter(c =>
+          !(c.type === 'push' && p.turnFlags?.pushUsed && !crossbowOn(p)) &&
+          !(c.type === 'wine' && p.turnFlags?.wineUsed));
+        const wine = usable.find(c => c.type === 'wine');
         const cands = [
-          p.hp <= 1 ? usable.find(c => c.type === 'heal') : null,
+          p.hp < maxHpFor(p) - 1 ? usable.find(c => c.type === 'heal') : null,
+          wine && usable.some(c => c.type === 'push') ? wine : null,
           usable.find(c => c.type === 'push' && targets.length),
           usable.find(c => c.type === 'steal' && targets.length),
-          usable.find(c => !['push', 'steal'].includes(c.type)),
+          usable.find(c => !['push', 'steal', 'wine'].includes(c.type)),
           usable[0]
         ].filter(Boolean);
+        let acted = false;
         for (const c of cands) {
           const body = { type: 'play', cardId: c.id };
           if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(c.type)) {
             const t = targets.find(q => !q.bot) || targets[0];
             if (t) body.targetId = t.id;
           }
-          if (applyIntent(room, p, body).status === 200) break;
+          if (applyIntent(room, p, body).status === 200) { acted = true; break; }
         }
-        // 额度归零时结算已自动推进，顺位不再属于本补齐方，不再续跑，避免重复推进 / 409 空转
-        if (room.phase === 'playing' && currentPlayer(room)?.id === p.id) setTimeout(step, 700);
+        // 一张都打不出去（额度用尽 / 只剩响应牌）：直接收尾，不再空转到步数上限
+        if (acted && room.phase === 'playing' && currentPlayer(room)?.id === p.id) setTimeout(step, 700);
+        else if (room.phase === 'playing' && currentPlayer(room)?.id === p.id) applyIntent(room, p, { type: 'end_turn' });
         return;
       }
       // 仅当顺位仍归属本补齐方（额度未用尽但手牌打空）才主动收尾；

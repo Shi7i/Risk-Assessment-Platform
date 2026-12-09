@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>迭代风险评审 / 处置队列</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%234a7db4'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231470e8'/%3E%3C/svg%3E">
 <script>
 // 首帧就定好外观，避免深色用户刷新时闪一下白底；与 app.js 共用 lc-theme-v1
 (function () {
@@ -19,6 +19,31 @@
 </head>
 <body>
 
+<!-- 卡牌图标 sprite：按机制语义手绘，currentColor 跟随深浅主题 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-push" viewBox="0 0 24 24"><path d="M4 12h13"/><path d="M13 7l5 5-5 5"/><path d="M4 6v12"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-heal" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.6 12 20 12 20z"/><path d="M12 11v4M10 13h4"/></symbol>
+  <symbol id="i-wine" viewBox="0 0 24 24"><path d="M13 2L5 13h6l-1 9 9-12h-6l1-8z"/></symbol>
+  <symbol id="i-equip" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-duel" viewBox="0 0 24 24"><path d="M4 20l9-9"/><path d="M11 5h8v8"/><path d="M6 19l-2 2"/><path d="M14 6l5 5"/></symbol>
+  <symbol id="i-teardown" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-steal" viewBox="0 0 24 24"><path d="M7 7h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/><path d="M12 3v4M10 13l2 2 2-2"/></symbol>
+  <symbol id="i-budget" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M12 3v5M9.5 5.5h5"/></symbol>
+  <symbol id="i-rebut" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+  <symbol id="i-retro" viewBox="0 0 24 24"><circle cx="9" cy="8" r="2.5"/><circle cx="17" cy="9" r="2"/><path d="M4 20c0-3 2.2-5 5-5s5 2 5 5"/><path d="M15 17c1.5-1.3 3.5-1.3 5 0"/></symbol>
+  <symbol id="i-expose" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+  <symbol id="i-incident" viewBox="0 0 24 24"><path d="M12 3l10 16H2L12 3z"/><path d="M12 9v5M12 17h.01"/></symbol>
+  <symbol id="i-query" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5"/><path d="M12 2v2M4 5l1.5 1.5M20 5l-1.5 1.5"/></symbol>
+  <symbol id="i-sweep" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/></symbol>
+  <symbol id="i-extra_slot" viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12"/><path d="M10 12h4M12 10v4"/></symbol>
+  <symbol id="i-guard" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M12 8v7M9 12h6"/></symbol>
+  <symbol id="i-recycle" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11l2 2 3-4"/></symbol>
+  <symbol id="i-crossbow" viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M12 7l-6-3M12 7l6-3"/><path d="M12 17l-6 3M12 17l6 3"/></symbol>
+  <symbol id="i-armor" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M8 12h8"/></symbol>
+  <symbol id="i-insight" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v2M5 5l1.5 1.5M19 5l-1.5 1.5"/></symbol>
+</svg>
+
 <div id="app">
   <div class="layout">
     <aside class="sidebar">
@@ -26,7 +51,7 @@
       <nav class="nav">
         <a href="#">概览</a><a href="#">迭代跟踪</a><a href="#">缺陷清单</a><a href="#">构建与部署</a>
         <div class="group">评审</div>
-        <a class="active" href="#">迭代风险评审</a><a href="#">资源使用统计</a>
+        <a class="active" href="#">迭代风险评审</a><a href="#" id="nav-codex">卡牌图鉴</a><a href="#">资源使用统计</a>
       </nav>
       <div class="side-foot">批次仅在本次进程内有效</div>
     </aside>
@@ -72,6 +97,11 @@
         </div>
 
         <div id="board" hidden>
+          <div class="turn-banner" id="turn-banner" hidden>
+            <div class="tb-main"><span class="tb-flag">当前顺位</span><span class="tb-text" id="turn-banner-text">—</span></div>
+            <div class="tb-actions"></div>
+          </div>
+
           <div class="cards" id="cards"></div>
 
           <div class="block">
@@ -79,7 +109,7 @@
             <div id="players" class="players"></div>
           </div>
 
-          <div id="pending" class="block" hidden>
+          <div id="pending" class="block response-band" hidden>
             <h2><b id="pending-title">追加需求待响应</b> <span id="pending-count"></span></h2>
             <div class="play-row">
               <span class="hint" id="pending-text"></span>
@@ -88,12 +118,13 @@
             </div>
           </div>
           <div class="block">
-            <h2>待处置卡 <span id="plays-meta">本顺位剩余处置 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
+            <h2>待处置卡 <span id="plays-meta">本顺位额度 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
             <div class="play-row" id="discard-row" hidden>
               <span class="hint" id="discard-hint">本顺位结束前需弃置 — 张</span>
               <button id="btn-discard" class="btn primary" disabled>确认弃置</button>
             </div>
             <div id="hand" class="hand"></div>
+            <p class="guide-line" id="guide-line" hidden><span class="g-mark">→</span><span id="guide-text"></span></p>
             <div class="equip-row" id="equip-row"></div>
             <div class="play-row">
               <label class="field">处置对象 <select id="target-select"></select></label>
@@ -105,13 +136,23 @@
             </div>
           </div>
         </div>
+
+        <div id="codex" class="block" hidden>
+          <h2>卡牌图鉴 <span>按机制语义绘制 · 深浅主题自动跟随</span></h2>
+          <div class="codex-tabs">
+            <button class="btn on" data-codex="all">全部</button><button class="btn" data-codex="basic">基础</button><button class="btn" data-codex="func">锦囊</button><button class="btn" data-codex="equip">配备</button>
+          </div>
+          <div class="codex-hint">图标与类别文字双编码，不只靠颜色区分；每张卡的效果见其下方说明。</div>
+          <div class="codex-grid" id="codex-grid"></div>
+        </div>
       </div>
     </main>
 
     <div class="resizer" id="resizer" title="拖拽调整右侧栏宽度"></div>
-    <aside class="rightbar" id="rightbar">
+    <aside class="rightbar" id="rightbar" data-chat="closed">
       <div class="rblock rblock-half"><h3>最近动态</h3><div id="activity" class="activity"></div></div>
       <div class="rblock rblock-half rblock-chat">
+        <div class="chat-fold" id="chat-fold"><b>协作聊天</b><span id="chat-fold-hint">点击展开</span></div>
         <h3>协作聊天</h3>
         <div id="chat" class="chat"></div>
         <div class="chat-input">
@@ -135,7 +176,7 @@
     <main class="main">
       <div class="topbar"><span>内部看板 / 报表 / <b>研发效能周报</b></span><span class="who">只读预览</span></div>
       <div class="wrap">
-        <div class="pagehead"><div><h1>研发效能周报 · 2026-W48</h1><div class="meta">统计周期 11-23 ~ 11-29 · 口径 v1.4 · 生成时间 每周一 09:00</div></div><span class="badge">只读</span></div>
+        <div class="pagehead"><div><h1>研发效能周报 · 2026-W48</h1><div class="meta">报表编号 RPT-2026-W48-014 · 口径 v1.4 · 生成时间 每周一 09:00</div></div><span class="badge">只读</span></div>
         <div class="cards">
           <div class="card"><div class="label">需求交付</div><div class="num">42</div><div class="note">较上周期 +6</div><div class="bar"><i style="width:78%"></i></div></div>
           <div class="card"><div class="label">缺陷关闭</div><div class="num">38</div><div class="note">关闭率 86.4%</div><div class="bar"><i style="width:86%"></i></div></div>
@@ -144,7 +185,7 @@
         </div>
         <div class="block"><h2>迭代概况 <span>按小组</span></h2><table class="grid"><thead><tr><th>小组</th><th>完成</th><th>进行中</th><th>待评审</th><th>状态</th></tr></thead><tbody><tr><td>数据组</td><td>12</td><td>3</td><td>1</td><td><span class="tag ok">正常</span></td></tr><tr><td>平台组</td><td>9</td><td>4</td><td>2</td><td><span class="tag doing">跟进</span></td></tr><tr><td>工具组</td><td>14</td><td>2</td><td>0</td><td><span class="tag ok">正常</span></td></tr></tbody></table></div>
         <div class="block"><h2>变更记录 <span>最近 7 天</span></h2><table class="grid"><thead><tr><th>日期</th><th>项目</th><th>内容</th><th>操作人</th></tr></thead><tbody><tr><td>11-28</td><td>导出服务</td><td>字段校验逻辑调整</td><td>平台组</td></tr><tr><td>11-26</td><td>权限中心</td><td>补充角色矩阵</td><td>安全组</td></tr><tr><td>11-24</td><td>构建系统</td><td>清理过期缓存</td><td>工具组</td></tr></tbody></table></div>
-        <div class="foot">本页为示例数据快照，仅供内部预览。</div>
+        <div class="foot">数据来源：迭代管理系统 · 口径 v1.4 · 仅供内部预览</div>
       </div>
     </main>
   </div>

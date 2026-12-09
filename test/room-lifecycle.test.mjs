@@ -198,8 +198,9 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   const restarted = await act(S, A, b, { type: 'start' });
   check('L1 房主可再点开始评审重开', restarted.status === 200, `status=${restarted.status}`);
   const replay = (await state(S, A, b)).json.state;
+  // 满缓冲按职能派生：行政 4 点，其余 3 点（重开时职能随机分配，不能写死 3）
   check('L1 重开首帧服务端广播且全员满缓冲',
-    replay.phase === 'playing' && replay.seats.every(p => p.alive && p.hp === 3 && p.equip.length === 0) &&
+    replay.phase === 'playing' && replay.seats.every(p => p.alive && p.hp === (p.maxHp || 3) && p.equip.length === 0) &&
     replay.version === lobby.version + 1);
   await sleep(5400);
   const afterReplay = (await state(S, A, b)).json.state;
@@ -306,8 +307,11 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   check('L3 顺位钳制到钳制点起第一位在场者（不跳过）',
     after.phase === 'playing' && after.turnIndex === next &&
     after.seats[after.turnIndex]?.id === expectedSeats[next], `turnIndex=${after.turnIndex} 期望=${next}`);
+  // 出牌张数不设限后，顺位重置的标志是「防跑飞上限回到满值 + 手牌已补」
+  const maxPlays = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8')).GAME.maxPlaysPerTurn;
   check('L3 新持顺位者拿到完整新顺位状态',
-    after.playsLeft === 2 && after.seats[after.turnIndex].handCount > 0);
+    after.playsLeft === maxPlays && after.seats[after.turnIndex].handCount > 0,
+    `playsLeft=${after.playsLeft} 期望=${maxPlays}`);
   check('L3 钳制整次只广播一次', after.version === before.version + 1,
     `前=${before.version} 后=${after.version}`);
   check('L3 主动离席不折算结论', after.winner === null && resultText(after) === 0);
@@ -408,7 +412,7 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   check('L5 停留说明文字未落位', !Object.prototype.hasOwnProperty.call(cfg.TEXT, 'overHint') &&
     !app.includes('overHint'));
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
-  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 146, `规则块=${blocks}`);
+  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 186, `规则块=${blocks}`);
 }
 
 S.child.kill();

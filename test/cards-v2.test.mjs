@@ -176,55 +176,59 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
   check('A1 单张牌只扣 1 次额度', ok, detail);
 }
 
-// A2 端到端：额度归零后 turnIndex 自动变化，且全程没有发 end_turn 意图
+// A2 端到端：同一顺位可连打超过 2 张（原规则：除追加需求外不限次），turnIndex 不得自动变化
 {
-  let ok = false, detail = '未走到额度归零自动推进';
-  for (let tries = 0; tries < 16 && !ok; tries++) {
+  let ok = false, detail = '未构造出同顺位连打 3 张的场景';
+  for (let tries = 0; tries < 24 && !ok; tries++) {
     const b = tag();
     const { a, c } = await room2(b);
-    let endTurnSent = 0;                 // 本断言全程不构造 end_turn 意图，计数恒为 0
-    let advanced = false, dirty = false;
-    for (let step = 0; step < 40; step++) {
+    let played = 0, sameTurn = true;
+    for (let step = 0; step < 24; step++) {
       const s = await state(a, b);
-      if (s.phase !== 'playing') { dirty = true; break; }        // 提前出结论，换一批重试
-      if (s.pending) { await clearPending(b, s, [a, c]); continue; }
-      // 额度归零会先要求弃牌到剩余缓冲，弃完才推进顺位——这也算服务端自动推进
-      if (s.discard) {
-        const who = s.discard.playerId === a.playerId ? a : c;
-        const sw = await state(who, b);
-        await act(who, b, {
-          type: 'discard',
-          cardIds: (sw.you?.hand || []).slice(0, s.discard.count).map(x => x.id)
-        });
-        const afterD = await state(a, b);
-        if (afterD.turnIndex !== s.turnIndex) { advanced = true; break; }
-        continue;
-      }
+      if (s.phase !== 'playing' || s.pending || s.discard) break;
       const cur = s.seats[s.turnIndex];
       const me = cur.id === a.playerId ? a : c;
       const sp = await state(me, b);
-      if (sp.playsLeft <= 0) { dirty = true; break; }            // 归零却仍停在本顺位，不该出现
-      const card = sp.you.hand.find(x => !['push', 'steal', 'rebut', 'equip'].includes(x.type))
-        || sp.you.hand.find(x => x.type !== 'push' && x.type !== 'steal')
-        || sp.you.hand[0];
-      if (!card) { dirty = true; break; }                        // 额度 > 0 却打空手牌，构造不干净
+      if (!sp?.you || sp.seats[sp.turnIndex]?.id !== sp.you.id) break;
+      const other = sp.seats.find(q => q.id !== sp.you.id && q.alive);
+      // 只测「其余牌不限次」：追加需求与加急交办各限 1 次，留给 A3
+      const card = sp.you.hand.find(x => !['push', 'wine', 'rebut'].includes(x.type)
+        && (!['steal', 'duel', 'teardown', 'expose', 'incident'].includes(x.type) || !!other));
+      if (!card) break;
       const body = { type: 'play', cardId: card.id };
-      if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type)) {
-        const target = s.seats.find(x => x.id !== cur.id && x.alive);
-        body.targetId = target ? target.id : (cur.id === a.playerId ? c.playerId : a.playerId);
-      }
+      if (['steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type)) body.targetId = other.id;
       const r = await act(me, b, body);
-      if (r.status !== 200) { dirty = true; break; }
-      const after = await state(a, b);
-      if (after.turnIndex !== s.turnIndex) { advanced = true; break; }
+      if (r.status !== 200) break;
+      played++;
+      let after = await state(a, b);
+      if (after.pending) { await clearPending(b, after, [a, c]); after = await state(a, b); }
+      if (after.phase !== 'playing' || after.turnIndex !== s.turnIndex) { sameTurn = false; break; }
     }
-    // advanced 为真而 endTurnSent 恒为 0，即证明推进唯一来源是服务端结算
-    if (advanced && !dirty && endTurnSent === 0) {
-      ok = true;
-      detail = '未发 end_turn，额度归零后 turnIndex 自动变化';
-    }
+    if (played >= 3 && sameTurn) { ok = true; detail = `同顺位连打 ${played} 张，turnIndex 未变`; }
   }
-  check('A2 额度归零后 turnIndex 自动变化且全程未发 end_turn', ok, detail);
+  check('A2 同顺位可连打超过 2 张且不自动换人', ok, detail);
+}
+
+// A3 追加需求仍是每顺位 1 次：两张杀只能落下第一张（诸葛连弩不在册时）
+{
+  let ok = false, detail = '未构造出两张追加需求同时在手';
+  for (let tries = 0; tries < 80 && !ok; tries++) {
+    const b = tag();
+    const { a, c } = await room2(b);
+    const s0 = await state(a, b);
+    if (s0.seats[s0.turnIndex]?.id !== a.playerId) { await act(a, b, { type: 'end_turn' }); continue; }
+    const pushes = s0.you.hand.filter(x => x.type === 'push');
+    if (pushes.length < 2 || s0.pushUnlimited) continue;
+    const r1 = await act(a, b, { type: 'play', cardId: pushes[0].id, targetId: c.playerId });
+    if (r1.status !== 200) continue;
+    let s1 = await state(a, b);
+    if (s1.pending) { await clearPending(b, s1, [a, c]); s1 = await state(a, b); }
+    if (s1.phase !== 'playing') continue;
+    const r2 = await act(a, b, { type: 'play', cardId: pushes[1].id, targetId: c.playerId });
+    ok = r2.status === 409 && r2.json.error === 'PUSH_USED';
+    detail = `第二次 ${r2.status}/${r2.json?.error}`;
+  }
+  check('A3 追加需求每顺位限 1 次（PUSH_USED）', ok, detail);
 }
 
 // T4 主动撤下：真实牌堆里打出一件配备，再自己撤下；重复撤下被拒

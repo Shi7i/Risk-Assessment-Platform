@@ -161,20 +161,23 @@ const T = CFG.TEXT;
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const types = Object.keys(cfg.DECK);
   const sum = types.reduce((a, k) => a + cfg.DECK[k], 0);
-  check('V1 牌池 13 类', types.length === 13, types.join(','));
+  check('V1 牌池 15 类', types.length === 15, types.join(','));
   check('V1 权重合计 = 1', Math.abs(sum - 1) < 1e-9, `sum=${sum}`);
   check('V1 已删 scatter / double', !types.includes('scatter') && !types.includes('double'));
-  check('V1 七种锦囊都在牌池',
-    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident'].every(t => types.includes(t)));
+  check('V1 锦囊（含群体 query/sweep）都在牌池',
+    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'].every(t => types.includes(t)));
+  check('V1 锦囊权重已提高（≥0.35）',
+    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep']
+      .reduce((a, k) => a + cfg.DECK[k], 0) >= 0.35);
   check('V1 TEXT.cards 与牌池同键', types.every(t => typeof cfg.TEXT.cards?.[t]?.name === 'string')
-    && Object.keys(cfg.TEXT.cards).length === 13, Object.keys(cfg.TEXT.cards).join(','));
-  check('V1 并行处置改名并落在配备槽',
-    cfg.TEXT.equips.crossbow.name === '并行处置'
-    && cfg.TEXT.equips.crossbow.note === '进入配备槽，本顺位起处置次数 +1，持续生效');
+    && Object.keys(cfg.TEXT.cards).length === 15, Object.keys(cfg.TEXT.cards).join(','));
+  check('V1 诸葛连弩落在配备槽（追加需求不限次）',
+    cfg.TEXT.equips.crossbow.name === '诸葛连弩'
+    && cfg.TEXT.equips.crossbow.note === '进入配备槽，本顺位追加需求不限次数，持续生效');
   check('V1 响应窗口文案补齐 6 键',
     ['duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutUse', 'rebutPass'].every(k => typeof cfg.TEXT.response[k] === 'string'));
-  check('V1 前端 CARD 同步 7 张新牌且删旧牌',
-    ['duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident'].every(t => new RegExp(`${t}: \\{ name:`).test(app))
+  check('V1 前端 CARD 同步锦囊新牌且删旧牌',
+    ['duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'].every(t => new RegExp(`${t}: \\{ name:`).test(app))
     && !/scatter:|double:/.test(app));
   check('V1 styles.css 未为新区块新增规则', !/#pending|\.hcard-tal|duel-|rebut-/.test(css));
   const banned = ['游戏', '玩家', '得分', '回合', '胜负', '关卡', '局', '陪练', '练', 'AI', '机器人'];
@@ -227,7 +230,7 @@ const T = CFG.TEXT;
       let s1 = await state(A, room.batch);
       if (s1.pending) { await settleAny(room, s1); s1 = await state(A, room.batch); }
       if (r.status !== 200) continue;
-      ok = s1.seats.every(p => !p.alive || p.hp === Math.min(3, hp0.get(p.id) + 1));
+      ok = s1.seats.every(p => !p.alive || p.hp === Math.min(p.maxHp || 3, hp0.get(p.id) + 1));
       detail = s1.seats.map(p => `${p.name}:${hp0.get(p.id)}→${p.hp}`).join(' ');
       if (!s1.log.some(l => l.text.includes('团队复盘'))) ok = false;
     }

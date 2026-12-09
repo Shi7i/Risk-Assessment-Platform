@@ -304,14 +304,22 @@ async function runDamageCase(spec, maxAttempts = 30) {
       && (!spec.shield || defenseShields - shieldAfter === 1)
       && (!spec.guard || !tAfter.you.equip.includes('guard'));
     if (!blockedOk) continue;
-    // 追加需求每顺位限一次：挡下后本顺位再打第二张必须 409 PUSH_USED，零副作用
+    // 诸葛连弩在册：追加需求不再限次。第一张被兜底挡下后，第二张可正常打出，
+    // 目标兜底已用尽则应真实扣减（delta2 < 0），证明无限处置确实生效且牌有效。
     if (afterS.seats[afterS.turnIndex]?.id !== actor.playerId) continue;
     const r2 = await act(actor, room.batch, { type: 'play', cardId: pushes[1].id, targetId: target.playerId });
-    if (r2.status !== 409 || r2.json?.error !== 'PUSH_USED') continue;
-    const finalS = await state(actor, room.batch);
+    if (r2.status !== 200) continue;
+    let finalS = await state(actor, room.batch);
+    if (finalS.pending) {
+      for (const q of [target, actor]) if ((await act(q, room.batch, { type: 'respond', use: false })).status === 200) break;
+      finalS = await state(actor, room.batch);
+    }
     const pushCount = h => h.filter(c => c.type === 'push').length;
-    if (pushCount(finalS.you.hand) !== pushCount(afterS.you.hand)) continue;
-    return { delta: delta1, delta2: 0, attempt };
+    if (pushCount(finalS.you.hand) !== pushCount(afterS.you.hand) - 1) continue;
+    const hpNow = seatOf(finalS, target).hp;
+    const delta2 = hpNow - seatOf(afterS, target).hp;
+    if (delta2 >= 0) continue;   // 第二张应产生真实扣减，否则本次构造不成立
+    return { delta: delta1, delta2, attempt };
   }
   return null;
 }
@@ -356,8 +364,9 @@ async function runWinCase(n, T) {
       const target = sp.seats.find(p => p.alive && p.id !== killer.playerId);
       if (!target) break;
       if (!pushes.length) {
-        // 手牌满了又没有追加需求：先打一张能腾位的锦囊，否则永远摸不到新牌
-        const spare = (sp.you?.hand || []).find(c => !['shield', 'push', 'rebut', 'incident'].includes(c.type));
+        // 手牌满了又没有追加需求：先打一张能腾位的锦囊，否则永远摸不到新牌。
+        // 加急交办排除在外：它会让下一张追加需求 -2，破坏本段「未挡下恰好 -1」的判据
+        const spare = (sp.you?.hand || []).find(c => !['shield', 'push', 'rebut', 'incident', 'wine'].includes(c.type));
         if (spare) {
           const body = { type: 'play', cardId: spare.id };
           if (['steal', 'duel', 'teardown', 'expose', 'incident'].includes(spare.type)) body.targetId = target.id;
@@ -496,19 +505,21 @@ const T = (await cfgRes.json()).TEXT;
     { name: '加急交办 + 护栏 / 两人', n: 2, wine: true, armor: true, expect: -1 },
     { name: '加急交办 + 护栏 / 三人', n: 3, wine: true, armor: true, expect: -1 },
     { name: '护栏 / 两人', n: 2, armor: true, expect: -1 },
-    { name: '兜底挡下后本顺位不可再打追加需求 / 两人', n: 2, wine: true, shield: true, block: true, expect: 0 },
+    { name: '诸葛连弩兜底挡下后仍可再打追加需求 / 两人', n: 2, wine: true, shield: true, block: true, expect: 0 },
     // 加成保留的同一路径已由上一行「兜底挡下」覆盖（两者都在递减前 return）；
     // 这里只验「加急通道能挡下」，不叠加 crossbow（两个配备子类各 1.33%，并存概率过低）
     { name: '加急通道挡下 / 两人', n: 2, wine: true, guard: true, expect: 0 }
   ];
   const deltas = {};
   for (const spec of cases) {
-    const out = await runDamageCase(spec, spec.block ? 600 : 80);
+    // 加急通道是 6 个配备子类之一（≈1.3%/抽），且必须在被挡下前一直留在场；
+    // 纯概率构造，给它更高的重试预算，避免偶发"未构造出"。
+    const out = await runDamageCase(spec, spec.block ? 600 : (spec.guard ? 200 : 80));
     check(`伤害场景可构造：${spec.name}`, !!out, out ? `尝试 ${out.attempt + 1} 次` : '未构造出');
     if (!out) continue;
     check(`伤害 delta：${spec.name} = ${spec.expect}`, out.delta === spec.expect, `实际 ${out.delta}`);
     if (spec.block) {
-      check(`挡下后本顺位不可再打追加需求：${spec.name} 第二张零效果`, out.delta2 === 0, `实际 ${out.delta2}`);
+      check(`诸葛连弩下挡下后仍可再打且真实扣减：${spec.name}`, out.delta2 < 0, `实际 ${out.delta2}`);
     }
     deltas[spec.name] = out.delta;
   }

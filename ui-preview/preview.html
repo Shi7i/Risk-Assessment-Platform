@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>迭代风险评审 · UI 重设计预览稿</title>
+<style>
+/* ============ 语义色板：黑客黑 + 科技蓝 + 炫酷粉 ============ */
+:root{
+  /* 浅色（科技白） */
+  --c-canvas:#f0f4fa; --c-surface:#ffffff; --c-surface-alt:#f6f9fd; --c-fill:#eef2f8; --c-selected:#e8f1ff;
+  --t-primary:#1a2233; --t-heading:#0f1726; --t-body:#344054; --t-secondary:#5a6b85; --t-muted:#7b8aa3; --t-faint:#9aa8bd;
+  --bd:#dbe4f0; --bd-soft:#e9eff7; --bd-faint:#f0f5fa; --bd-ctrl:#c2d0e3;
+  --a-line:#1470e8; --a-text:#0b5fcc; --a-border:#9cc4f5; --a-wash:#d6e7ff;
+  /* 炫酷粉（点睛） */
+  --accent:#e0247c; --accent-t:#c2186b; --accent-soft:#fdecf5; --accent-border:#f0b8d6;
+  /* 科技蓝渐变（主操作） */
+  --blue-1:#2f81f7; --blue-2:#1a6fd8;
+  --ok-t:#1a8a4a; --ok-b:#eafaf0; --ok-l:#b6e6cb;
+  --do-t:#1470e8; --do-b:#eaf3ff; --do-l:#b9d7fb;
+  --wa-t:#a66a00; --wa-b:#fdf6e6; --wa-l:#f0dca8;
+  --st-t:#d63649; --st-b:#fdeef0; --st-l:#f2bfc6;
+  --lp-1:#1266d8; --lp-2:#8b46c9; --lp-3:#c5237a; --lp-4:#b86a00; --lp-5:#0e8f9e; --lp-6:#257a3f;
+  /* 氛围带 */
+  --amb-blue:rgba(20,112,232,.10); --amb-pink:rgba(224,36,124,.07); --amb-top:rgba(20,112,232,.04);
+  --r-card:6px; --r-md:3px; --r-sm:2px;
+  --sh-card:0 1px 2px rgba(20,34,60,.05), 0 0 0 1px var(--bd-soft);
+  --sh-pop:0 4px 14px rgba(20,34,60,.10), 0 0 0 1px var(--a-border);
+  --fs-kpi:26px;
+  --font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Hiragino Sans GB",Arial,sans-serif;
+  --font-mono:Consolas,"Courier New",monospace;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  /* 黑客黑主基调 */
+  --c-canvas:#0a0d15; --c-surface:#111722; --c-surface-alt:#161d2b; --c-fill:#1b2333; --c-selected:#142840;
+  --t-primary:#e6edf7; --t-heading:#f4f8ff; --t-body:#c4d0e2; --t-secondary:#98a7bf; --t-muted:#74849e; --t-faint:#53627b;
+  --bd:#26334a; --bd-soft:#1e293c; --bd-faint:#192334; --bd-ctrl:#34435e;
+  --a-line:#3b9dff; --a-text:#66b8ff; --a-border:#2c6fb0; --a-wash:#173a5e;
+  /* 炫酷粉（点睛） */
+  --accent:#ff5fa2; --accent-t:#ff8cc0; --accent-soft:#3a1a2e; --accent-border:#7a2f57;
+  --blue-1:#2f81f7; --blue-2:#1a6fd8;
+  --ok-t:#4ade80; --ok-b:#12281c; --ok-l:#245c39;
+  --do-t:#58a6ff; --do-b:#11243c; --do-l:#23507e;
+  --wa-t:#fbbf24; --wa-b:#2a2210; --wa-l:#5c4a1c;
+  --st-t:#ff6b7a; --st-b:#2e151d; --st-l:#6b2b3a;
+  --lp-1:#58a6ff; --lp-2:#bc8cff; --lp-3:#ff79b8; --lp-4:#f0b354; --lp-5:#56d4dd; --lp-6:#7ee787;
+  /* 氛围带 */
+  --amb-blue:rgba(59,157,255,.20); --amb-pink:rgba(255,95,162,.15); --amb-top:rgba(59,157,255,.06);
+  --sh-card:0 1px 3px rgba(0,0,0,.30), 0 0 0 1px var(--bd-soft);
+  --sh-pop:0 4px 18px rgba(0,0,0,.45), 0 0 0 1px var(--a-border);
+}
+*{box-sizing:border-box;}
+[hidden]{display:none !important;}
+html,body{margin:0;padding:0;}
+body{background:#070a11;color:var(--t-primary);font:13px/1.55 var(--font-ui);}
+.num,time,.badge,.seat-badge,.opt-count,.equip-cnt,.pending-count,.kbd,.mono{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;}
+
+/* ============ 预览工具条（非界面本身） ============ */
+.preview-bar{position:sticky;top:0;z-index:50;background:#0c1220;border-bottom:1px solid #22304a;padding:9px 18px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;}
+.pb-title{font-size:13px;font-weight:600;white-space:nowrap;background:linear-gradient(90deg,#66b8ff,#ff8cc0);-webkit-background-clip:text;background-clip:text;color:transparent;}
+.pb-title span{color:#7f8ca3;font-weight:400;font-size:11px;margin-left:8px;-webkit-text-fill-color:#7f8ca3;}
+.pb-tabs{display:flex;gap:6px;flex-wrap:wrap;}
+.pb-tabs button,.pb-theme{background:#151f32;color:#9fb0c9;border:1px solid #2a3a58;border-radius:5px;padding:5px 11px;font-size:12px;cursor:pointer;font-family:inherit;}
+.pb-tabs button.on{background:linear-gradient(135deg,#1d3e6b,#2a2452);color:#eaf2ff;border-color:#3f6ba8;}
+.pb-tabs button:hover,.pb-theme:hover{color:#eaf2ff;}
+.pb-theme{margin-left:auto;background:#1a2e4d;color:#cfe2ff;border-color:#33578a;}
+
+/* ============ 舞台：模拟一台桌面终端 ============ */
+.stage{overflow-x:auto;padding:18px;min-height:calc(100vh - 56px);}
+.app-frame{position:relative;min-width:1040px;max-width:1440px;margin:0 auto;background:var(--c-canvas);border:1px solid var(--bd);border-radius:8px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.4);}
+.app-frame::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--a-line),var(--accent),transparent);z-index:5;}
+
+/* ============ 通用组件 ============ */
+.topbar{height:44px;background:var(--c-surface);border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-size:12px;color:var(--t-muted);}
+.topbar .tb-left{display:flex;align-items:center;gap:12px;}
+.topbar b{color:var(--t-heading);font-weight:600;}
+.topbar .sep{color:var(--bd);}
+.phase-badge{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:600;background:linear-gradient(135deg,var(--accent-soft),var(--c-selected));border:1px solid var(--accent-border);color:var(--accent-t);}
+.phase-badge.lobby{background:var(--c-selected);border-color:var(--a-border);color:var(--a-text);}
+.topbar .tb-right{display:flex;align-items:center;gap:8px;}
+.key{color:var(--t-faint);font-family:var(--font-mono);font-size:11px;}
+.btn{border:1px solid var(--bd-ctrl);background:var(--c-surface);color:var(--t-body);padding:6px 12px;font-size:12px;border-radius:var(--r-md);cursor:pointer;font-family:inherit;min-height:28px;}
+.btn:hover{background:var(--c-fill);}
+.btn.primary{background:linear-gradient(135deg,var(--blue-1),var(--blue-2));border-color:var(--blue-1);color:#fff;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.18);}
+.btn.primary:hover{filter:brightness(1.1);}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--t-secondary);}
+.btn.ghost:hover{background:var(--c-fill);}
+.btn.danger-lite{background:var(--c-surface);border-color:var(--bd-ctrl);color:var(--t-body);}
+.btn.danger-lite:hover{background:var(--st-b);border-color:var(--st-l);color:var(--st-t);}
+
+/* ============ 三栏框架 ============ */
+.layout{display:flex;min-height:640px;}
+.sidebar{width:196px;flex:0 0 196px;background:var(--c-surface);border-right:1px solid var(--bd);padding:16px 0 24px;}
+.brand{padding:0 16px 12px;border-bottom:1px solid var(--bd-soft);margin-bottom:10px;}
+.brand b{display:block;font-size:13px;color:var(--t-heading);font-weight:600;}
+.brand span{display:block;font-size:11px;color:var(--t-faint);margin-top:2px;}
+.nav a{display:block;padding:7px 16px;font-size:12px;color:var(--t-secondary);text-decoration:none;}
+.nav a.active{background:var(--c-selected);color:var(--a-text);border-left:3px solid var(--a-line);padding-left:13px;font-weight:600;}
+.nav .group{padding:14px 16px 4px;font-size:11px;color:var(--t-faint);}
+.side-foot{margin:18px 16px 0;padding-top:12px;border-top:1px solid var(--bd-soft);font-size:11px;color:var(--t-faint);line-height:1.7;}
+/* 主区 + 顶部氛围带 */
+.main{position:relative;isolation:isolate;flex:1;min-width:0;padding:16px 20px 28px;}
+.main::before{content:"";position:absolute;left:0;right:0;top:0;height:300px;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(58% 100% at 10% 0%, var(--amb-blue), transparent 72%),
+    radial-gradient(52% 100% at 90% 0%, var(--amb-pink), transparent 72%),
+    linear-gradient(180deg, var(--amb-top), transparent 100%);
+}
+.rightbar{width:272px;flex:0 0 272px;background:var(--c-surface);border-left:1px solid var(--bd);display:flex;flex-direction:column;}
+.rblock{display:flex;flex-direction:column;min-height:0;}
+.rblock.feed{flex:1 1 66%;}
+.rblock.chat{flex:0 0 auto;border-top:1px solid var(--bd);}
+.rhead{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--bd-soft);font-size:12px;font-weight:600;color:var(--t-secondary);}
+.rhead .rh-sub{font-weight:400;color:var(--t-faint);font-size:11px;}
+.feed-list{padding:4px 0;overflow:hidden;}
+.arow{padding:6px 14px;font:11px/1.6 var(--font-mono);color:var(--t-secondary);border-bottom:1px solid var(--bd-faint);display:flex;gap:4px;}
+.arow time{color:var(--t-muted);}
+.arow[data-tone="1"] b{color:var(--lp-1);} .arow[data-tone="2"] b{color:var(--lp-2);}
+.arow[data-tone="3"] b{color:var(--lp-3);} .arow[data-tone="4"] b{color:var(--lp-4);}
+.arow[data-tone="5"] b{color:var(--lp-5);} .arow[data-tone="6"] b{color:var(--lp-6);}
+.arow b{font-weight:600;}
+.arow.sys b{color:var(--t-secondary);}
+.chat-fold{padding:11px 14px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--t-muted);cursor:pointer;}
+.chat-fold .cf-tag{font-size:11px;color:var(--t-faint);}
+
+/* ============ ① 顺位横幅（蓝→粉渐变竖条） ============ */
+.turn-banner{position:sticky;top:0;z-index:10;background:var(--c-selected);border:1px solid var(--a-border);border-left:none;border-radius:var(--r-card);padding:11px 14px 11px 17px;display:flex;align-items:center;justify-content:space-between;gap:12px;box-shadow:var(--sh-card);margin-bottom:14px;}
+.turn-banner::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:3px 0 0 3px;background:linear-gradient(180deg,var(--a-line),var(--accent));}
+.tb-main{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.tb-flag{font-size:11px;font-weight:600;color:var(--accent-t);border:1px solid var(--accent-border);border-radius:10px;padding:1px 8px;background:var(--c-surface);}
+.tb-text{font-size:14px;font-weight:600;color:var(--t-heading);}
+.tb-text .dim{color:var(--t-secondary);font-weight:400;font-size:12px;}
+.tb-actions{display:flex;gap:8px;}
+
+/* ============ ② 响应横幅（抢占，粉→蓝渐变竖条） ============ */
+.pending-banner{position:relative;background:var(--c-selected);border:1px solid var(--a-border);border-left:none;border-radius:var(--r-card);padding:12px 16px 12px 18px;box-shadow:var(--sh-pop);margin-bottom:14px;}
+.pending-banner::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:3px 0 0 3px;background:linear-gradient(180deg,var(--accent),var(--a-line));}
+.pending-head{display:flex;align-items:center;justify-content:space-between;}
+.pending-title{font-size:14px;font-weight:600;color:var(--accent-t);}
+.pending-count{font-family:var(--font-mono);font-size:12px;color:var(--t-secondary);}
+.pending-count b{font-size:14px;color:var(--accent-t);}
+.pending-text{font-size:13px;line-height:1.6;color:var(--t-body);margin:6px 0 10px;}
+.pending-text b{color:var(--t-heading);}
+.pending-actions{display:flex;gap:8px;}
+
+/* ============ ③ 协作者带 ============ */
+.roster{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:10px;margin-bottom:14px;}
+.pcard{background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);padding:10px 12px;box-shadow:var(--sh-card);display:flex;gap:10px;position:relative;}
+.pcard.turn{border-left:3px solid var(--accent);background:var(--c-selected);box-shadow:0 0 0 1px var(--accent-border),0 2px 10px rgba(255,95,162,.10);}
+.pcard.out{background:var(--c-fill);}
+.seat-badge{flex:0 0 auto;width:22px;height:22px;border-radius:50%;border:1px solid var(--bd);background:var(--c-surface);font:11px/20px var(--font-mono);text-align:center;color:var(--t-muted);}
+.pcard[data-tone="1"] .seat-badge{color:var(--lp-1);border-color:var(--lp-1);}
+.pcard[data-tone="2"] .seat-badge{color:var(--lp-2);border-color:var(--lp-2);}
+.pcard[data-tone="3"] .seat-badge{color:var(--lp-3);border-color:var(--lp-3);}
+.pcard[data-tone="4"] .seat-badge{color:var(--lp-4);border-color:var(--lp-4);}
+.pcard[data-tone="5"] .seat-badge{color:var(--lp-5);border-color:var(--lp-5);}
+.pcard[data-tone="6"] .seat-badge{color:var(--lp-6);border-color:var(--lp-6);}
+.pcard-main{min-width:0;flex:1;}
+.pcard-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.pcard-top b{font-size:13px;font-weight:600;color:var(--t-heading);}
+.pcard.out .pcard-top b{color:var(--t-faint);}
+.tag{font-size:10px;font-weight:600;padding:1px 6px;border-radius:3px;border:1px solid var(--bd);color:var(--t-secondary);background:var(--c-fill);white-space:nowrap;}
+.tag.self{color:var(--a-text);border-color:var(--a-border);background:var(--c-surface);}
+.tag.turn{color:var(--accent-t);border-color:var(--accent-border);background:var(--accent-soft);}
+.tag.out{color:var(--t-faint);border-color:var(--bd-faint);background:transparent;}
+.tag.auto{color:var(--t-muted);border-color:var(--bd);background:transparent;font-weight:400;}
+.pcard-sub{font-size:11px;color:var(--t-secondary);margin-top:4px;}
+.pcard-sub .dots{color:var(--a-line);letter-spacing:1px;}
+.pcard.out .pcard-sub,.pcard.out .pcard-eq{color:var(--t-faint);}
+.pcard-eq{font-size:11px;color:var(--t-muted);margin-top:2px;}
+
+/* ============ ④ 资源条 ============ */
+.resource-bar{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:9px 14px;background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);margin-bottom:14px;}
+.res-item{display:flex;align-items:baseline;gap:7px;font-size:12px;}
+.res-item .rl{color:var(--t-muted);font-size:11px;}
+.res-item .rv{color:var(--t-heading);font-weight:600;}
+.res-item .rv.warn{color:var(--st-t);}
+.res-dots{color:var(--a-line);letter-spacing:1px;font-size:13px;}
+.res-dots .empty-dot{color:var(--bd-ctrl);}
+
+/* ============ ⑤ 待处置卡 ============ */
+.sec-head{display:flex;align-items:center;gap:8px;margin:0 0 9px;font-size:12px;font-weight:600;color:var(--t-secondary);}
+.sec-head .sh-count{font-weight:400;color:var(--t-faint);font-size:11px;}
+.hand{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:14px;}
+.hcard{position:relative;width:138px;min-height:92px;border:1px solid var(--bd-ctrl);border-radius:var(--r-card);background:var(--c-surface);padding:10px 11px;box-shadow:var(--sh-card);cursor:pointer;}
+.hcard:hover:not(.off){background:var(--c-selected);}
+.hcard.on{border-color:var(--a-text);background:var(--c-selected);box-shadow:inset 0 0 0 1px var(--a-text),var(--sh-card);}
+.hcard.on::after{content:"✓";position:absolute;top:6px;right:8px;width:15px;height:15px;border:1px solid var(--a-text);border-radius:50%;color:var(--a-text);font-size:10px;line-height:13px;text-align:center;background:var(--c-surface);}
+.hcard.func{border-left:3px solid var(--do-l);}
+.hcard.equip{border-left:3px solid var(--accent);}
+.hcard .kind{font:10px/1.4 var(--font-mono);color:var(--t-muted);display:block;margin-bottom:3px;}
+.hcard b{display:block;font-size:13px;font-weight:600;color:var(--t-heading);}
+.hcard .desc{display:block;font-size:11px;color:var(--t-muted);margin-top:3px;line-height:1.4;}
+.hcard .term{display:block;font-size:11px;color:var(--t-secondary);border-top:1px solid var(--bd-soft);padding-top:4px;margin-top:6px;}
+
+/* ============ ⑥ 操作台 ============ */
+.actionbar{background:var(--c-surface);border:1px solid var(--bd);border-radius:var(--r-card);box-shadow:var(--sh-card);padding:12px 14px;margin-bottom:14px;}
+.guidance{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--a-text);background:var(--c-selected);border:1px solid var(--a-border);border-radius:var(--r-sm);padding:8px 10px;margin-bottom:12px;}
+.guidance .g-mark{font-weight:700;color:var(--accent-t);}
+.act-row{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;}
+.act-group{display:flex;flex-direction:column;gap:6px;}
+.act-group label{font-size:11px;color:var(--t-muted);}
+.seg{display:inline-flex;border:1px solid var(--bd-ctrl);border-radius:var(--r-md);overflow:hidden;}
+.seg button{border:none;background:var(--c-surface);color:var(--t-body);padding:5px 11px;font-size:12px;cursor:pointer;font-family:inherit;border-right:1px solid var(--bd-ctrl);}
+.seg button:last-child{border-right:none;}
+.seg button.on{background:var(--c-selected);color:var(--a-text);font-weight:600;box-shadow:inset 0 -2px 0 var(--a-line);}
+.seg button:hover:not(.on){background:var(--c-fill);}
+.act-buttons{margin-left:auto;display:flex;gap:8px;align-items:center;}
+.kbd{font:10px/1 var(--font-mono);color:var(--t-faint);border:1px solid var(--bd);border-radius:3px;padding:2px 4px;margin-left:4px;}
+
+/* ============ ⑦ 配备条 ============ */
+.equip-strip{background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);padding:9px 14px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--t-secondary);}
+.equip-strip .es-label{font-weight:600;color:var(--t-secondary);}
+.equip-slot{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bd-ctrl);border-radius:var(--r-card);padding:5px 9px;font-size:11px;color:var(--t-body);background:var(--c-surface);}
+.equip-slot.empty{border-style:dashed;background:var(--c-fill);color:var(--t-muted);}
+.equip-slot .es-no{font-family:var(--font-mono);color:var(--t-faint);}
+.equip-slot .es-drop{color:var(--t-secondary);border:none;background:none;cursor:pointer;font-size:11px;font-family:inherit;padding:0 0 0 4px;}
+.equip-slot .es-drop:hover{color:var(--st-t);}
+.tag.live{color:var(--a-text);border-color:var(--a-border);background:var(--c-surface);}
+
+/* ============ 登记态 ============ */
+.lobby-wrap{max-width:760px;}
+.lobby-head{display:flex;align-items:flex-end;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:12px;margin-bottom:16px;}
+.lobby-head h1{font-size:19px;margin:0 0 4px;color:var(--t-heading);font-weight:600;}
+.lobby-head .meta{font-size:12px;color:var(--t-muted);}
+.block{background:var(--c-surface);border:1px solid var(--bd);border-radius:var(--r-card);margin-bottom:14px;box-shadow:var(--sh-card);}
+.block h2{font-size:14px;margin:0;padding:10px 14px;border-bottom:1px solid var(--bd-soft);color:var(--t-heading);font-weight:600;}
+.block h2 span{font-size:11px;color:var(--t-faint);font-weight:400;margin-left:8px;}
+.join-row{display:flex;gap:14px;align-items:flex-end;padding:16px 14px;flex-wrap:wrap;}
+.field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--t-secondary);}
+.field input,.field select{border:1px solid var(--bd-ctrl);border-radius:var(--r-md);padding:7px 9px;min-width:160px;color:var(--t-primary);background:var(--c-surface);font-family:inherit;font-size:12px;}
+.duty-hint{font-size:12px;color:var(--t-muted);flex:1 1 220px;line-height:1.6;}
+.opt-banner{margin:0 14px 14px;padding:10px 12px;background:var(--c-selected);border:1px solid var(--a-border);border-radius:var(--r-md);font-size:12px;color:var(--a-text);}
+.opt-banner .opt-sub{display:block;margin-top:4px;color:var(--t-secondary);}
+.opt-count{font-family:var(--font-mono);font-weight:600;}
+.opt-states{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:0 14px 14px;}
+.opt-state{border:1px solid var(--bd-soft);border-radius:var(--r-md);padding:8px 10px;font-size:11px;}
+.opt-state .os-t{font-weight:600;color:var(--t-heading);display:block;margin-bottom:3px;}
+.opt-state .os-d{color:var(--t-muted);line-height:1.5;}
+.opt-state.s1{background:var(--ok-b);border-color:var(--ok-l);} .opt-state.s1 .os-t{color:var(--ok-t);}
+.opt-state.s2{background:var(--do-b);border-color:var(--do-l);} .opt-state.s2 .os-t{color:var(--do-t);}
+.opt-state.s3{background:var(--wa-b);border-color:var(--wa-l);} .opt-state.s3 .os-t{color:var(--wa-t);}
+.opt-state.s4{background:var(--c-fill);border-color:var(--bd-faint);} .opt-state.s4 .os-t{color:var(--t-muted);}
+.join-sub{padding:0 14px 14px;font-size:12px;color:var(--t-muted);}
+.join-sub .btn{margin-left:8px;}
+.stage-steps{display:flex;gap:0;padding:6px 14px 16px;}
+.stage-step{flex:1;text-align:center;font-size:11px;color:var(--t-muted);border-top:2px solid var(--bd);padding-top:8px;}
+.stage-step.on{color:var(--accent-t);border-top-color:var(--accent);font-weight:600;}
+
+/* ============ ④ 只读周报伪装层 ============ */
+.decoy{background:var(--c-surface);border:1px solid var(--bd);border-radius:var(--r-card);}
+.decoy-meta{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:9px 16px;background:var(--c-surface-alt);border-bottom:1px solid var(--bd-soft);font-size:11px;color:var(--t-muted);}
+.decoy-meta .ro{font-weight:600;color:var(--ok-t);border:1px solid var(--ok-l);background:var(--ok-b);border-radius:3px;padding:1px 6px;}
+.decoy-body{padding:18px 20px 24px;}
+.decoy h1{font-size:19px;margin:0 0 2px;color:var(--t-heading);font-weight:600;}
+.decoy .subtitle{font-size:12px;color:var(--t-muted);margin-bottom:18px;}
+.kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px;}
+.kpi{background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);padding:14px 16px;box-shadow:var(--sh-card);}
+.kpi .kl{font-size:12px;color:var(--t-muted);}
+.kpi .kn{font-size:var(--fs-kpi);font-weight:600;color:var(--t-heading);margin:8px 0 4px;line-height:1.1;}
+.kpi .kn small{font-size:13px;font-weight:500;color:var(--t-secondary);margin-left:2px;}
+.kpi .note{font-size:11px;color:var(--t-muted);display:flex;justify-content:space-between;}
+.kpi .up{color:var(--ok-t);} .kpi .down{color:var(--wa-t);}
+.kpi .bar{height:4px;background:var(--bd-soft);border-radius:2px;margin-top:8px;}
+.kpi .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--a-line),var(--accent));border-radius:2px;}
+.trend{background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);padding:12px 16px;margin-bottom:18px;box-shadow:var(--sh-card);}
+.trend .tt{font-size:12px;font-weight:600;color:var(--t-secondary);margin-bottom:10px;}
+.trend-bars{display:flex;align-items:flex-end;gap:6px;height:72px;border-bottom:1px solid var(--bd-soft);}
+.trend-bars i{flex:1;background:linear-gradient(180deg,var(--accent),var(--a-line));border-radius:1px 1px 0 0;opacity:.85;}
+.trend-labels{display:flex;justify-content:space-between;font-size:10px;color:var(--t-faint);margin-top:5px;font-family:var(--font-mono);}
+table.grid{width:100%;border-collapse:collapse;font-size:12px;}
+table.grid th{text-align:left;color:var(--t-muted);font-weight:600;background:var(--c-surface-alt);padding:8px 12px;border-bottom:1px solid var(--bd-soft);white-space:nowrap;}
+table.grid th.r,table.grid td.r{text-align:right;font-variant-numeric:tabular-nums;}
+table.grid td{padding:8px 12px;border-bottom:1px solid var(--bd-faint);color:var(--t-body);}
+table.grid tbody tr:nth-child(even){background:var(--c-surface-alt);}
+table.grid tfoot td{border-top:1px solid var(--bd);border-bottom:none;color:var(--t-heading);font-weight:600;background:var(--c-surface-alt);}
+.decoy .ctitle{font-size:13px;font-weight:600;color:var(--t-heading);margin:20px 0 8px;}
+.changelog{font-size:11px;color:var(--t-secondary);line-height:1.9;}
+.changelog time{color:var(--t-muted);font-family:var(--font-mono);margin-right:8px;}
+.decoy-foot{margin-top:20px;padding-top:12px;border-top:1px solid var(--bd);font-size:11px;color:var(--t-faint);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;}
+
+/* ============ 卡牌 icon：内联 SVG sprite，零依赖、跟随主题 ============ */
+.ic{width:1.15em;height:1.15em;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.22em;}
+.hcard .ic{width:17px;height:17px;color:var(--a-text);}
+.hcard .kind{display:flex;align-items:center;gap:5px;}
+.equip-slot .ic{width:13px;height:13px;color:var(--a-text);}
+.pending-title .ic{width:16px;height:16px;vertical-align:-3px;margin-right:5px;}
+
+/* ============ 卡牌图鉴 ============ */
+.codex-wrap{max-width:1180px;}
+.codex-lead{font-size:12px;color:var(--t-muted);margin:0 0 16px;}
+.codex-group{margin-bottom:20px;}
+.codex-group h2{font-size:12px;font-weight:600;color:var(--t-secondary);margin:0 0 10px;display:flex;align-items:center;gap:10px;}
+.codex-group h2::after{content:"";flex:1;height:1px;background:var(--bd-soft);}
+.codex-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:9px;}
+.cx{background:var(--c-surface);border:1px solid var(--bd-soft);border-radius:var(--r-card);padding:12px;box-shadow:var(--sh-card);}
+.cx .cx-icon{width:38px;height:38px;border-radius:8px;background:var(--c-selected);border:1px solid var(--a-border);display:flex;align-items:center;justify-content:center;margin-bottom:9px;}
+.cx .cx-icon .ic{width:22px;height:22px;color:var(--a-text);}
+.cx.func .cx-icon{background:var(--do-b);border-color:var(--do-l);} .cx.func .cx-icon .ic{color:var(--do-t);}
+.cx.equip .cx-icon{background:var(--accent-soft);border-color:var(--accent-border);} .cx.equip .cx-icon .ic{color:var(--accent-t);}
+.cx .cx-name{font-size:13px;font-weight:600;color:var(--t-heading);display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.cx .cx-kind{font-size:10px;color:var(--t-muted);border:1px solid var(--bd);border-radius:3px;padding:0 5px;font-weight:400;}
+.cx .cx-desc{font-size:11px;color:var(--t-muted);line-height:1.5;margin-top:5px;min-height:32px;}
+.cx .cx-sem{font-size:10px;color:var(--a-text);margin-top:7px;border-top:1px solid var(--bd-faint);padding-top:6px;line-height:1.45;}
+</style>
+</head>
+<body>
+
+<!-- ============ 卡牌 icon sprite：按机制语义手绘，currentColor 跟随主题 ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-push" viewBox="0 0 24 24"><path d="M4 12h13"/><path d="M13 7l5 5-5 5"/><path d="M4 6v12"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-heal" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.6 12 20 12 20z"/><path d="M12 11v4M10 13h4"/></symbol>
+  <symbol id="i-wine" viewBox="0 0 24 24"><path d="M13 2L5 13h6l-1 9 9-12h-6l1-8z"/></symbol>
+  <symbol id="i-duel" viewBox="0 0 24 24"><path d="M4 20l9-9"/><path d="M11 5h8v8"/><path d="M6 19l-2 2"/><path d="M14 6l5 5"/></symbol>
+  <symbol id="i-teardown" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-steal" viewBox="0 0 24 24"><path d="M7 7h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/><path d="M12 3v4M10 13l2 2 2-2"/></symbol>
+  <symbol id="i-budget" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M12 3v5M9.5 5.5h5"/></symbol>
+  <symbol id="i-rebut" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+  <symbol id="i-retro" viewBox="0 0 24 24"><circle cx="9" cy="8" r="2.5"/><circle cx="17" cy="9" r="2"/><path d="M4 20c0-3 2.2-5 5-5s5 2 5 5"/><path d="M15 17c1.5-1.3 3.5-1.3 5 0"/></symbol>
+  <symbol id="i-expose" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+  <symbol id="i-incident" viewBox="0 0 24 24"><path d="M12 3l10 16H2L12 3z"/><path d="M12 9v5M12 17h.01"/></symbol>
+  <symbol id="i-equip" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-extra_slot" viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12"/><path d="M10 12h4M12 10v4"/></symbol>
+  <symbol id="i-guard" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M12 8v7M9 12h6"/></symbol>
+  <symbol id="i-recycle" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11l2 2 3-4"/></symbol>
+  <symbol id="i-crossbow" viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M12 7l-6-3M12 7l6-3"/><path d="M12 17l-6 3M12 17l6 3"/></symbol>
+  <symbol id="i-armor" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M8 12h8"/></symbol>
+  <symbol id="i-insight" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v2M5 5l1.5 1.5M19 5l-1.5 1.5"/></symbol>
+</svg>
+
+<div class="preview-bar">
+  <div class="pb-title">UI 重设计 · 预览稿 <span>科技蓝 · 黑客黑 · 炫酷粉 ｜ 未改动项目代码</span></div>
+  <div class="pb-tabs">
+    <button data-view="v1" class="on">① 评审中 · 我的顺位</button>
+    <button data-view="v2">② 10 秒响应窗口</button>
+    <button data-view="v3">③ 登记态</button>
+    <button data-view="v4">④ 只读周报（伪装层）</button>
+    <button data-view="v5">⑤ 卡牌图鉴（icon）</button>
+  </div>
+  <button class="pb-theme" id="themeBtn">切换浅色</button>
+</div>
+
+<div class="stage">
+
+<!-- ============ 视图 1：评审中 · 我的顺位 ============ -->
+<section class="app-frame" id="v1">
+  <div class="topbar">
+    <div class="tb-left">
+      <span>批次 <b>WB312</b></span><span class="sep">|</span>
+      <span>工位 <b>工位A</b></span><span class="sep">|</span>
+      <span class="phase-badge">评审中</span>
+    </div>
+    <div class="tb-right">
+      <span class="key">Esc 只读视图</span>
+      <button class="btn ghost">外观</button>
+      <button class="btn ghost">离开本批</button>
+    </div>
+  </div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>迭代风险评审</b><span>处置队列 · 内部工具 v1.4</span></div>
+      <nav class="nav">
+        <a href="#">评审概览</a>
+        <a href="#" class="active">处置队列</a>
+        <a href="#">在册配备</a>
+        <div class="group">报表</div>
+        <a href="#">效能周报</a>
+        <a href="#">变更记录</a>
+      </nav>
+      <div class="side-foot">数据来源：迭代管理系统<br>统计口径 v1.4 · 仅供内部预览</div>
+    </aside>
+
+    <main class="main">
+      <div class="turn-banner">
+        <div class="tb-main">
+          <span class="tb-flag">当前顺位</span>
+          <span class="tb-text">工位A <span class="dim">· 剩余处置 2 次</span></span>
+          <span class="tag self">本人</span>
+        </div>
+        <div class="tb-actions"></div>
+      </div>
+
+      <div class="sec-head">协作者 <span class="sh-count">在队列中 4 · 已退出 1</span></div>
+      <div class="roster">
+        <div class="pcard turn" data-tone="1">
+          <span class="seat-badge">01</span>
+          <div class="pcard-main">
+            <div class="pcard-top"><b>工位A</b><span class="tag self">本人</span><span class="tag turn">当前顺位</span></div>
+            <div class="pcard-sub">缓冲 <span class="dots">●●●</span> · 待处置 4 · 设计</div>
+            <div class="pcard-eq">配备：复核护栏、加急通道</div>
+          </div>
+        </div>
+        <div class="pcard" data-tone="2">
+          <span class="seat-badge">02</span>
+          <div class="pcard-main">
+            <div class="pcard-top"><b>工位B</b></div>
+            <div class="pcard-sub">缓冲 <span class="dots">●●○</span> · 待处置 3 · 行政</div>
+            <div class="pcard-eq">配备：并行处置</div>
+          </div>
+        </div>
+        <div class="pcard" data-tone="3">
+          <span class="seat-badge">03</span>
+          <div class="pcard-main">
+            <div class="pcard-top"><b>工位C</b></div>
+            <div class="pcard-sub">缓冲 <span class="dots">●○○</span> · 待处置 2 · 开发</div>
+            <div class="pcard-eq">配备：无</div>
+          </div>
+        </div>
+        <div class="pcard" data-tone="4">
+          <span class="seat-badge">04</span>
+          <div class="pcard-main">
+            <div class="pcard-top"><b>工位D</b></div>
+            <div class="pcard-sub">缓冲 <span class="dots">●●●</span> · 待处置 5 · 经理</div>
+            <div class="pcard-eq">配备：旁听席位</div>
+          </div>
+        </div>
+        <div class="pcard out" data-tone="5">
+          <span class="seat-badge">05</span>
+          <div class="pcard-main">
+            <div class="pcard-top"><b>工位E</b><span class="tag out">已退出</span></div>
+            <div class="pcard-sub">缓冲 ●○○ · 待处置 0 · 自动补齐</div>
+            <div class="pcard-eq">配备：无</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="resource-bar">
+        <div class="res-item"><span class="rl">剩余缓冲</span><span class="res-dots">●●●</span></div>
+        <div class="res-item"><span class="rl">待处置卡</span><span class="rv">4 / 5</span></div>
+        <div class="res-item"><span class="rl">处置额度</span><span class="rv">2 次</span></div>
+        <div class="res-item"><span class="rl">职能</span><span class="rv">设计 <span style="color:var(--t-muted);font-weight:400">· 每次多摸一张</span></span></div>
+      </div>
+
+      <div class="sec-head">待处置卡 <span class="sh-count">选中一张开始 · 数字键 1-9</span></div>
+      <div class="hand">
+        <div class="hcard on">
+          <span class="kind"><svg class="ic"><use href="#i-push"/></svg>基础</span><b>追加需求</b><span class="desc">对指定工位发起一次处置</span>
+        </div>
+        <div class="hcard">
+          <span class="kind"><svg class="ic"><use href="#i-shield"/></svg>基础</span><b>风险兜底</b><span class="desc">仅受击时可响应</span>
+        </div>
+        <div class="hcard func">
+          <span class="kind"><svg class="ic"><use href="#i-teardown"/></svg>功能</span><b>撤回排期</b><span class="desc">移除对方一张待处置卡</span>
+        </div>
+        <div class="hcard func">
+          <span class="kind"><svg class="ic"><use href="#i-budget"/></svg>功能</span><b>预算追加</b><span class="desc">补摸两张待处置卡</span>
+        </div>
+        <div class="hcard equip">
+          <span class="kind"><svg class="ic"><use href="#i-recycle"/></svg>配备</span><b>复核清单</b><span class="desc">在册后提供额外响应</span>
+          <span class="term">配备卡 · 需放入槽位</span>
+        </div>
+      </div>
+
+      <div class="actionbar">
+        <div class="guidance"><span class="g-mark">→</span><span>已选中「追加需求」，请确认处置对象后提交；或点「结束当前顺位」让出顺位。</span></div>
+        <div class="act-row">
+          <div class="act-group">
+            <label>处置对象（也可直接点上方协作者卡）</label>
+            <div class="seg">
+              <button>随机</button><button class="on">工位C</button><button>工位B</button><button>工位D</button>
+            </div>
+          </div>
+          <div class="act-group">
+            <label>处置方式</label>
+            <div class="seg"><button class="on">常规</button><button>加急</button></div>
+          </div>
+          <div class="act-buttons">
+            <button class="btn primary">提交处置 <span class="kbd">↵</span></button>
+            <button class="btn">结束当前顺位 <span class="kbd">E</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="equip-strip">
+        <span class="es-label">在册配备 01/02</span>
+        <span class="equip-slot"><svg class="ic"><use href="#i-armor"/></svg><span class="es-no">01</span> 复核护栏 <span class="tag live">生效中</span><button class="es-drop">撤下</button></span>
+        <span class="equip-slot"><svg class="ic"><use href="#i-crossbow"/></svg><span class="es-no">02</span> 并行处置 <span class="tag live">生效中</span><button class="es-drop">撤下</button></span>
+      </div>
+    </main>
+
+    <aside class="rightbar">
+      <div class="rblock feed">
+        <div class="rhead">最近动态 <span class="rh-sub">最新在上</span></div>
+        <div class="feed-list">
+          <div class="arow" data-tone="1"><time>11:02</time><b>工位A</b> 处置了「追加需求」</div>
+          <div class="arow" data-tone="4"><time>11:01</time><b>工位D</b> 放入在册配备「旁听席位」</div>
+          <div class="arow" data-tone="2"><time>10:59</time><b>工位B</b> 补摸 2 张待处置卡</div>
+          <div class="arow sys"><time>10:58</time><b>系统</b> 工位E 已退出 · 席位释放</div>
+          <div class="arow" data-tone="3"><time>10:56</time><b>工位C</b> 缓冲扣减 1 点</div>
+          <div class="arow sys"><time>10:55</time><b>系统</b> 本批次评审开始</div>
+        </div>
+      </div>
+      <div class="rblock chat">
+        <div class="chat-fold"><span>协作聊天</span><span class="cf-tag">3 条新消息 · 点击展开 ▾</span></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ 视图 2：响应窗口 ============ -->
+<section class="app-frame" id="v2" hidden>
+  <div class="topbar">
+    <div class="tb-left">
+      <span>批次 <b>WB312</b></span><span class="sep">|</span>
+      <span>工位 <b>工位A</b></span><span class="sep">|</span>
+      <span class="phase-badge">评审中</span>
+    </div>
+    <div class="tb-right"><span class="key">Esc 只读视图</span><button class="btn ghost">外观</button><button class="btn ghost">离开本批</button></div>
+  </div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>迭代风险评审</b><span>处置队列 · 内部工具 v1.4</span></div>
+      <nav class="nav"><a href="#">评审概览</a><a href="#" class="active">处置队列</a><a href="#">在册配备</a>
+        <div class="group">报表</div><a href="#">效能周报</a><a href="#">变更记录</a></nav>
+      <div class="side-foot">数据来源：迭代管理系统<br>统计口径 v1.4 · 仅供内部预览</div>
+    </aside>
+    <main class="main">
+      <div class="turn-banner">
+        <div class="tb-main">
+          <span class="tb-flag">当前顺位</span>
+          <span class="tb-text">工位B <span class="dim">· 剩余处置 1 次</span></span>
+        </div>
+        <div class="tb-actions"></div>
+      </div>
+
+      <div class="pending-banner">
+        <div class="pending-head">
+          <span class="pending-title"><svg class="ic"><use href="#i-shield"/></svg>风险兜底响应</span>
+          <span class="pending-count">等待响应 <b>08</b> s</span>
+        </div>
+        <div class="pending-text">工位B 提交了一次追加需求，你将扣减 <b>1</b> 点剩余缓冲。请在窗口内决定是否响应。</div>
+        <div class="pending-actions">
+          <button class="btn primary">使用风险兜底</button>
+          <button class="btn danger-lite">放弃本次</button>
+        </div>
+      </div>
+
+      <div class="sec-head">协作者 <span class="sh-count">在队列中 4 · 已退出 1</span></div>
+      <div class="roster">
+        <div class="pcard" data-tone="1">
+          <span class="seat-badge">01</span>
+          <div class="pcard-main"><div class="pcard-top"><b>工位A</b><span class="tag self">本人</span></div>
+          <div class="pcard-sub">缓冲 <span class="dots">●●●</span> · 待处置 4 · 设计</div><div class="pcard-eq">配备：复核护栏、加急通道</div></div>
+        </div>
+        <div class="pcard turn" data-tone="2">
+          <span class="seat-badge">02</span>
+          <div class="pcard-main"><div class="pcard-top"><b>工位B</b><span class="tag turn">当前顺位</span></div>
+          <div class="pcard-sub">缓冲 <span class="dots">●●○</span> · 待处置 3 · 行政</div><div class="pcard-eq">配备：并行处置</div></div>
+        </div>
+        <div class="pcard" data-tone="3">
+          <span class="seat-badge">03</span>
+          <div class="pcard-main"><div class="pcard-top"><b>工位C</b></div>
+          <div class="pcard-sub">缓冲 <span class="dots">●○○</span> · 待处置 2 · 开发</div><div class="pcard-eq">配备：无</div></div>
+        </div>
+        <div class="pcard" data-tone="4">
+          <span class="seat-badge">04</span>
+          <div class="pcard-main"><div class="pcard-top"><b>工位D</b></div>
+          <div class="pcard-sub">缓冲 <span class="dots">●●●</span> · 待处置 5 · 经理</div><div class="pcard-eq">配备：旁听席位</div></div>
+        </div>
+        <div class="pcard out" data-tone="5">
+          <span class="seat-badge">05</span>
+          <div class="pcard-main"><div class="pcard-top"><b>工位E</b><span class="tag out">已退出</span></div>
+          <div class="pcard-sub">缓冲 ●○○ · 待处置 0 · 自动补齐</div><div class="pcard-eq">配备：无</div></div>
+        </div>
+      </div>
+
+      <div class="resource-bar">
+        <div class="res-item"><span class="rl">剩余缓冲</span><span class="res-dots">●●●</span></div>
+        <div class="res-item"><span class="rl">待处置卡</span><span class="rv">4 / 5</span></div>
+        <div class="res-item"><span class="rl">处置额度</span><span class="rv">2 次</span></div>
+      </div>
+
+      <div class="actionbar" style="opacity:.7;">
+        <div class="guidance" style="color:var(--t-secondary);background:var(--c-fill);border-color:var(--bd-soft);"><span class="g-mark">→</span><span>请先在上方响应窗口完成响应，响应期间暂不可处置。</span></div>
+        <div class="act-row">
+          <div class="act-buttons" style="margin-left:0;">
+            <button class="btn" disabled>提交处置</button>
+            <button class="btn" disabled>结束当前顺位</button>
+          </div>
+        </div>
+      </div>
+    </main>
+    <aside class="rightbar">
+      <div class="rblock feed">
+        <div class="rhead">最近动态 <span class="rh-sub">最新在上</span></div>
+        <div class="feed-list">
+          <div class="arow" data-tone="2"><time>11:02</time><b>工位B</b> 发起追加需求</div>
+          <div class="arow" data-tone="1"><time>11:01</time><b>工位A</b> 处置了「撤回排期」</div>
+          <div class="arow sys"><time>10:58</time><b>系统</b> 工位E 已退出 · 席位释放</div>
+        </div>
+      </div>
+      <div class="rblock chat"><div class="chat-fold"><span>协作聊天</span><span class="cf-tag">点击展开 ▾</span></div></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ 视图 3：登记态 ============ -->
+<section class="app-frame" id="v3" hidden>
+  <div class="topbar">
+    <div class="tb-left"><span>批次 <b>WB312</b></span><span class="sep">|</span><span class="phase-badge lobby">待登记</span></div>
+    <div class="tb-right"><span class="key">Esc 只读视图</span><button class="btn ghost">外观</button></div>
+  </div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>迭代风险评审</b><span>处置队列 · 内部工具 v1.4</span></div>
+      <nav class="nav"><a href="#">评审概览</a><a href="#" class="active">处置队列</a><a href="#">在册配备</a>
+        <div class="group">报表</div><a href="#">效能周报</a><a href="#">变更记录</a></nav>
+      <div class="side-foot">数据来源：迭代管理系统<br>统计口径 v1.4 · 仅供内部预览</div>
+    </aside>
+    <main class="main">
+      <div class="lobby-wrap">
+        <div class="lobby-head">
+          <div><h1>进入处置队列</h1><div class="meta">批次 WB312 · 登记后等待开始评审</div></div>
+          <span class="badge" style="display:inline-block;border:1px solid var(--bd);background:var(--c-fill);color:var(--t-secondary);padding:2px 8px;border-radius:2px;font-size:11px;">登记态</span>
+        </div>
+
+        <div class="block">
+          <h2>工位登记 <span>填写工位名与批次号</span></h2>
+          <div class="join-row">
+            <div class="field"><span>工位名</span><input value="工位A" readonly></div>
+            <div class="field"><span>批次号</span><input value="WB312" readonly></div>
+            <div class="field"><span>职能意向</span><select><option>设计 · 每次多摸一张</option></select></div>
+            <div class="duty-hint">职能在评审开始时按登记先后确定；撞车时先登记者优先，其余重新分配。</div>
+          </div>
+        </div>
+
+        <div class="block">
+          <h2>自动补齐 <span>人数不足时补齐席位 · 服务端权威倒计时</span></h2>
+          <div class="opt-banner">
+            <span class="opt-count">00:18</span> 后补齐至 3 个工位 · 期间可取消勾选
+            <span class="opt-sub">倒计时只读，归零由服务端推进；第 2 个工位登记即取消补齐。</span>
+          </div>
+          <div class="opt-states">
+            <div class="opt-state s1"><span class="os-t">可编辑</span><span class="os-d">人数不足，开关可勾选</span></div>
+            <div class="opt-state s2"><span class="os-t">倒计时中</span><span class="os-d">只读取服务端截止时刻</span></div>
+            <div class="opt-state s3"><span class="os-t">人数已满</span><span class="os-d">补齐自动取消</span></div>
+            <div class="opt-state s4"><span class="os-t">已锁定</span><span class="os-d">进场后不可更改</span></div>
+          </div>
+          <div class="join-sub">邀请地址：http://192.168.1.24:8792 <button class="btn">复制</button><button class="btn">换一批次</button></div>
+        </div>
+
+        <div class="block">
+          <h2>流程 <span>三个阶段的界面状态</span></h2>
+          <div class="stage-steps">
+            <div class="stage-step on">① 登记态 · 当前</div>
+            <div class="stage-step">② 处置态 · 顺位/响应/弃牌</div>
+            <div class="stage-step">③ 结论态 · 停留 5 秒后返回</div>
+          </div>
+          <div class="join-row" style="padding-top:0;"><button class="btn primary">开始评审</button><span style="font-size:12px;color:var(--t-muted);">房主且至少 2 个工位登记时可用</span></div>
+        </div>
+      </div>
+    </main>
+    <aside class="rightbar">
+      <div class="rblock feed"><div class="rhead">最近动态 <span class="rh-sub">最新在上</span></div>
+        <div class="feed-list"><div class="arow sys"><time>11:00</time><b>系统</b> 批次 WB312 已创建</div></div></div>
+      <div class="rblock chat"><div class="chat-fold"><span>协作聊天</span><span class="cf-tag">点击展开 ▾</span></div></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ 视图 4：只读周报伪装层 ============ -->
+<section class="app-frame" id="v4" hidden>
+  <div class="topbar">
+    <div class="tb-left"><span><b>研发效能周报</b></span><span class="sep">|</span><span>第 48 周</span></div>
+    <div class="tb-right"><span class="key">Esc 返回评审视图</span></div>
+  </div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>效能看板</b><span>内部数据 · 只读</span></div>
+      <nav class="nav"><a href="#" class="active">周报概览</a><a href="#">迭代明细</a><a href="#">交付趋势</a>
+        <div class="group">管理</div><a href="#">口径说明</a></nav>
+      <div class="side-foot">数据来源：迭代管理系统<br>统计口径 v1.4 · 仅供内部预览</div>
+    </aside>
+    <main class="main">
+      <div class="decoy">
+        <div class="decoy-meta">
+          <span class="mono">RPT-2026-W48-014</span><span>统计口径 v1.4</span><span>生成时间 每周一 09:00</span><span class="ro">只读</span>
+        </div>
+        <div class="decoy-body">
+          <h1>研发效能周报</h1>
+          <div class="subtitle">统计周期 2026-11-23 至 2026-11-29 · 数据截至 2026-11-29 23:59</div>
+
+          <div class="kpi-grid">
+            <div class="kpi"><div class="kl">迭代交付准时率</div><div class="kn">92.4<small>%</small></div>
+              <div class="note"><span class="up">↑ 较上周期 +2.1</span><span>目标 ≥ 90%</span></div><div class="bar"><i style="width:92%"></i></div></div>
+            <div class="kpi"><div class="kl">平均处置时长</div><div class="kn">3.2<small>h</small></div>
+              <div class="note"><span class="up">↓ 较上周期 -0.6h</span><span>目标 ≤ 4h</span></div><div class="bar"><i style="width:68%"></i></div></div>
+            <div class="kpi"><div class="kl">待办关闭率</div><div class="kn">86.4<small>%</small></div>
+              <div class="note"><span class="down">↑ 较上周期 +4.3</span><span>目标 ≥ 85%</span></div><div class="bar"><i style="width:86%"></i></div></div>
+            <div class="kpi"><div class="kl">遗留风险项</div><div class="kn">5<small>项</small></div>
+              <div class="note"><span class="up">↓ 较上周期 -2</span><span>目标 ≤ 6</span></div><div class="bar"><i style="width:42%"></i></div></div>
+          </div>
+
+          <div class="trend">
+            <div class="tt">近 12 周交付准时率趋势</div>
+            <div class="trend-bars">
+              <i style="height:52%"></i><i style="height:61%"></i><i style="height:48%"></i><i style="height:70%"></i>
+              <i style="height:66%"></i><i style="height:74%"></i><i style="height:58%"></i><i style="height:80%"></i>
+              <i style="height:76%"></i><i style="height:85%"></i><i style="height:90%"></i><i style="height:92%"></i>
+            </div>
+            <div class="trend-labels"><span>W37</span><span>W40</span><span>W43</span><span>W46</span><span>W48</span></div>
+          </div>
+
+          <div class="ctitle">迭代概况</div>
+          <table class="grid">
+            <thead><tr><th>迭代</th><th>交付项</th><th>负责团队</th><th>状态</th><th class="r">完成率</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">SPR-48</td><td>结算链路优化</td><td>平台组</td><td><span class="tag ok" style="background:var(--ok-b);border-color:var(--ok-l);color:var(--ok-t);">已完成</span></td><td class="r">100%</td></tr>
+              <tr><td class="mono">SPR-48</td><td>权限模型收敛</td><td>安全组</td><td><span class="tag doing" style="background:var(--do-b);border-color:var(--do-l);color:var(--do-t);">进行中</span></td><td class="r">78%</td></tr>
+              <tr><td class="mono">SPR-47</td><td>数据看板改版</td><td>前端组</td><td><span class="tag ok" style="background:var(--ok-b);border-color:var(--ok-l);color:var(--ok-t);">已完成</span></td><td class="r">100%</td></tr>
+              <tr><td class="mono">SPR-47</td><td>异常处理加固</td><td>平台组</td><td><span class="tag wait" style="background:var(--wa-b);border-color:var(--wa-l);color:var(--wa-t);">待处理</span></td><td class="r">42%</td></tr>
+            </tbody>
+            <tfoot><tr><td colspan="4">合计 4 个交付项</td><td class="r">80.0%</td></tr></tfoot>
+          </table>
+
+          <div class="ctitle">变更记录</div>
+          <div class="changelog">
+            <div><time>2026-11-29</time>口径 v1.4 生效 · 调整交付准时率统计范围</div>
+            <div><time>2026-11-25</time>新增「遗留风险项」指标</div>
+            <div><time>2026-11-23</time>周报模板结构更新</div>
+          </div>
+          <div class="decoy-foot"><span>数据来源：迭代管理系统</span><span>统计口径 v1.4</span><span>仅供内部预览</span></div>
+        </div>
+      </div>
+    </main>
+    <aside class="rightbar" style="display:none;"></aside>
+  </div>
+</section>
+
+<!-- ============ 视图 5：卡牌图鉴（icon 语义） ============ -->
+<section class="app-frame" id="v5" hidden>
+  <div class="topbar">
+    <div class="tb-left"><span><b>卡牌图鉴</b></span><span class="sep">|</span><span>13 类牌 · 6 件在册配备</span></div>
+    <div class="tb-right"><span class="key">图形按机制语义手绘 · 零依赖内联 SVG</span></div>
+  </div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><b>迭代风险评审</b><span>处置队列 · 内部工具 v1.4</span></div>
+      <nav class="nav"><a href="#">评审概览</a><a href="#" class="active">卡牌图鉴</a><a href="#">在册配备</a>
+        <div class="group">报表</div><a href="#">效能周报</a><a href="#">变更记录</a></nav>
+      <div class="side-foot">图形语义与牌效一一对应<br>零依赖 · 深浅主题自动跟随</div>
+    </aside>
+    <main class="main">
+      <div class="codex-wrap">
+        <p class="codex-lead">每类牌的图标都取自它的实际效果：箭头=发起处置、盾=抵消、十字=恢复、疾电符号=加急……图形与文案双编码，不只靠颜色区分。切换深浅色可见图标跟随主题。</p>
+
+        <div class="codex-group">
+          <h2>基础牌 · 4 类</h2>
+          <div class="codex-grid">
+            <div class="cx"><div class="cx-icon"><svg class="ic"><use href="#i-push"/></svg></div>
+              <div class="cx-name">追加需求 <span class="cx-kind">基础</span></div>
+              <div class="cx-desc">指定对象，缓冲 -1；可被风险兜底撤回。</div>
+              <div class="cx-sem">箭头向前 = 发起一次处置扣减</div></div>
+            <div class="cx"><div class="cx-icon"><svg class="ic"><use href="#i-shield"/></svg></div>
+              <div class="cx-name">风险兜底 <span class="cx-kind">基础</span></div>
+              <div class="cx-desc">受击时响应，抵消本次追加需求。</div>
+              <div class="cx-sem">盾牌+勾 = 挡下并撤回扣减</div></div>
+            <div class="cx"><div class="cx-icon"><svg class="ic"><use href="#i-heal"/></svg></div>
+              <div class="cx-name">资源补位 <span class="cx-kind">基础</span></div>
+              <div class="cx-desc">自身缓冲 +1。</div>
+              <div class="cx-sem">心形+十字 = 恢复缓冲</div></div>
+            <div class="cx"><div class="cx-icon"><svg class="ic"><use href="#i-wine"/></svg></div>
+              <div class="cx-name">加急交办 <span class="cx-kind">基础</span></div>
+              <div class="cx-desc">本顺位下一张追加需求缓冲 -2。</div>
+              <div class="cx-sem">疾电符号 = 本次处置临时加倍</div></div>
+          </div>
+        </div>
+
+        <div class="codex-group">
+          <h2>锦囊牌 · 9 类</h2>
+          <div class="codex-grid">
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-duel"/></svg></div>
+              <div class="cx-name">需求探讨 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">双方轮流出追加需求，先打不出者 -1。</div>
+              <div class="cx-sem">双箭头交错 = 一来一回的应对</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-teardown"/></svg></div>
+              <div class="cx-name">撤回排期 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">随机弃置对方一张待处置卡或配备。</div>
+              <div class="cx-sem">垃圾桶 = 弃置移除</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-steal"/></svg></div>
+              <div class="cx-name">临时调用 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">顺走对方一张待处置卡或配备。</div>
+              <div class="cx-sem">箱子+向下箭头 = 取来归自己</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-budget"/></svg></div>
+              <div class="cx-name">预算追加 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">自己补查两条待处置卡（受上限）。</div>
+              <div class="cx-sem">卡堆+上加号 = 无中生有补卡</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-rebut"/></svg></div>
+              <div class="cx-name">复核驳回 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">锦囊生效前打出，抵消其本次效果。</div>
+              <div class="cx-sem">禁止圈 = 作废本次效果</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-retro"/></svg></div>
+              <div class="cx-name">团队复盘 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">所有仍在评审者缓冲 +1（上限 3）。</div>
+              <div class="cx-sem">多人 = 全体共同恢复</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-expose"/></svg></div>
+              <div class="cx-name">当面复盘 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">对方亮一张牌，是追加需求则 -1。</div>
+              <div class="cx-sem">眼睛 = 揭示亮牌</div></div>
+            <div class="cx func"><div class="cx-icon"><svg class="ic"><use href="#i-incident"/></svg></div>
+              <div class="cx-name">线上事故 <span class="cx-kind">锦囊</span></div>
+              <div class="cx-desc">挂标记，下个顺位判定命中 -1。</div>
+              <div class="cx-sem">警示三角 = 延时危险</div></div>
+          </div>
+        </div>
+
+        <div class="codex-group">
+          <h2><svg class="ic" style="width:15px;height:15px;"><use href="#i-equip"/></svg>在册配备 · 6 件</h2>
+          <div class="codex-grid">
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-extra_slot"/></svg></div>
+              <div class="cx-name">外借设备 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">待处置卡上限 +1。</div>
+              <div class="cx-sem">卡堆+加号 = 扩充容量</div></div>
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-guard"/></svg></div>
+              <div class="cx-name">加急通道 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">未兜底受击时挡下一次并撤下。</div>
+              <div class="cx-sem">盾牌+十字 = 一次性挡击</div></div>
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-recycle"/></svg></div>
+              <div class="cx-name">复核清单 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">处置后卡过少时补查一条。</div>
+              <div class="cx-sem">清单+勾 = 查漏补缺</div></div>
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-crossbow"/></svg></div>
+              <div class="cx-name">并行处置 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">本顺位起处置次数 +1，持续生效。</div>
+              <div class="cx-sem">双臂延展 = 多一次处置</div></div>
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-armor"/></svg></div>
+              <div class="cx-name">复核护栏 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">每次受击缓冲最多 -1。</div>
+              <div class="cx-sem">盾牌+横线 = 伤害封顶</div></div>
+            <div class="cx equip"><div class="cx-icon"><svg class="ic"><use href="#i-insight"/></svg></div>
+              <div class="cx-name">旁听席位 <span class="cx-kind">配备</span></div>
+              <div class="cx-desc">本顺位开始多查阅一条。</div>
+              <div class="cx-sem">眼睛+光芒 = 多看一条</div></div>
+          </div>
+        </div>
+      </div>
+    </main>
+    <aside class="rightbar" style="display:none;"></aside>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function(){
+  var themeBtn=document.getElementById('themeBtn');
+  themeBtn.addEventListener('click',function(){
+    var root=document.documentElement;
+    var dark=root.getAttribute('data-theme')==='dark';
+    root.setAttribute('data-theme',dark?'light':'dark');
+    themeBtn.textContent=dark?'切换深色':'切换浅色';
+  });
+  var tabs=document.querySelectorAll('.pb-tabs button');
+  tabs.forEach(function(btn){
+    btn.addEventListener('click',function(){
+      tabs.forEach(function(b){b.classList.remove('on');});
+      btn.classList.add('on');
+      ['v1','v2','v3','v4','v5'].forEach(function(id){
+        document.getElementById(id).hidden=(id!==btn.getAttribute('data-view'));
+      });
+      window.scrollTo({top:0,behavior:'instant'});
+    });
+  });
+})();
+</script>
+</body>
+</html>

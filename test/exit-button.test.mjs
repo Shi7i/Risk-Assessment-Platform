@@ -134,12 +134,14 @@ function frame(phase, alive, opts = {}) {
   const seats = two ? [seat('p1', alive), seat('p2', true)] : [seat('p1', alive)];
   return {
     batchId: 'WBTEST', version: 1, phase,
-    turnIndex: two && !alive ? 1 : 0, playsLeft: 2,
+    turnIndex: two && !alive ? 1 : 0, playsLeft: 60,
+    pushLeft: 1, pushUnlimited: false, wineLeft: 1,
     winner: null, serverTime: Date.now(), botsEnabled: false,
     hostId: host ? 'p1' : 'p2', soloTimerEndsAt: 0,
     seats,
     you: you ? {
       id: 'p1', duty: null, dutyChoice, hp: alive ? 3 : 0,
+      pushUsed: false, wineUsed: false,
       equip: [], handLimit: 5, hand: []
     } : null,
     log: []
@@ -292,8 +294,8 @@ let onSeatVisible = 0, offSeatVisible = 0;
 
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
-  // 基线随样式演进更新（当前 146：响应窗口 + 右栏拖拽/聊天 + 协作者网格 + 选中态）
-  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 146, `规则块=${blocks} / 基线 146`);
+  // 基线随样式演进更新（当前 186：UI 重设计新增顺位横幅 / 响应横幅 / 内联图标 / 卡牌图鉴 / 聊天折叠 / 氛围带 / 原名角标）
+  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 186, `规则块=${blocks} / 基线 186`);
   check('T4 无两枚按钮的专属 CSS', !/#btn-exit|#btn-return|\.exit-button/.test(css));
 
   check('T4 在场帧 exit 可见次数 = 5', onSeatVisible === 5, `可见=${onSeatVisible}`);

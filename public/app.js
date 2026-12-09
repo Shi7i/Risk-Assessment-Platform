@@ -1,20 +1,22 @@
 const $ = id => document.getElementById(id);
 const CARD = {
-  push: { name: '追加需求', desc: '指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减；加急交办后那张 -2；每顺位限用一次' },
+  push: { name: '追加需求', desc: '指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减；加急交办后那张 -2；每顺位限用一次（诸葛连弩在册时不限）' },
   shield: { name: '风险兜底', desc: '受击时可主动响应，抵消本次追加需求' },
-  heal: { name: '资源补位', desc: '自身缓冲 +1' },
+  heal: { name: '资源补位', desc: '自身缓冲 +1；已满时改为补查阅一条' },
   equip: { name: '配备', desc: '进入在册配备后持续生效' },
-  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1' },
+  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1；每顺位限用一次' },
   steal: { name: '临时调用', desc: '指定对象，顺走一张待处置卡或一件在册配备' },
   duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
-  teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备' },
+  teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备；无可撤时改为补查阅一条' },
   budget: { name: '预算追加', desc: '自己补查两条待处置卡（受上限约束）' },
   rebut: { name: '复核驳回', desc: '任意锦囊生效前打出，抵消其本次效果' },
-  retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（上限 3）' },
-  expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1' },
-  incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' }
+  retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
+  expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
+  incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' },
+  query: { name: '集中质询', desc: '对所有其他协作者发起质询，每人须提交一张追加需求，否则缓冲 -1' },
+  sweep: { name: '全域排查', desc: '对所有其他协作者发起排查，每人须出示一张风险兜底，否则缓冲 -1' }
 };
-const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident'];
+const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'];
 let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
 let state = null;
 let selected = null;
@@ -72,6 +74,56 @@ const BOT_TEXT = {
   waitSub: '如需自动补齐空位，可将『单人空位补齐』改为已启用。'
 };
 
+// 图标：牌型 / 配备子类的语义图形，对应 index.html 里的内联 sprite
+const CARD_ICON = {
+  push: 'i-push', shield: 'i-shield', heal: 'i-heal', wine: 'i-wine', equip: 'i-equip',
+  duel: 'i-duel', teardown: 'i-teardown', steal: 'i-steal', budget: 'i-budget',
+  rebut: 'i-rebut', retro: 'i-retro', expose: 'i-expose', incident: 'i-incident',
+  query: 'i-query', sweep: 'i-sweep'
+};
+const EQUIP_ICON = {
+  extra_slot: 'i-extra_slot', guard: 'i-guard', recycle: 'i-recycle',
+  crossbow: 'i-crossbow', armor: 'i-armor', insight: 'i-insight'
+};
+// 原名角标：牌面右上角的极小字，只做「这张相当于哪张」的速认，不参与任何判定。
+// 用玩家惯用简称，控制在 2 字以内，避免抢走牌名的主体地位。
+const CARD_ALIAS = {
+  push: '杀', shield: '闪', heal: '桃', wine: '酒', equip: '装备',
+  duel: '决斗', teardown: '拆', steal: '顺', budget: '无中', rebut: '无懈',
+  retro: '桃园', expose: '火攻', incident: '闪电', query: '南蛮', sweep: '万箭'
+};
+// 复核清单 / 旁听席位没有对应原牌，留空不硬凑
+const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩' };
+function icon(id) { return id ? `<svg class="ic"><use href="#${esc(id)}"/></svg>` : ''; }
+// 角标只在有原名映射时渲染；空串表示「没有对应原牌」，宁缺不凑
+const aliasTag = t => t ? `<span class="hcard-alias">${esc(t)}</span>` : '';
+
+// 图鉴数据：图形语义与牌效一一对应，静态展示，不参与任何判定
+const CODEX = [
+  { type: 'push', kind: 'basic', sem: '箭头向前 = 发起一次处置' },
+  { type: 'shield', kind: 'basic', sem: '盾牌与勾 = 挡下并撤回扣减' },
+  { type: 'heal', kind: 'basic', sem: '心形与十字 = 恢复缓冲' },
+  { type: 'wine', kind: 'basic', sem: '疾电符号 = 本次处置临时加倍' },
+  { type: 'duel', kind: 'func', sem: '双箭头交错 = 一来一回的应对' },
+  { type: 'teardown', kind: 'func', sem: '弃置容器 = 移除一张待处置卡或配备' },
+  { type: 'steal', kind: 'func', sem: '容器与下箭头 = 取来归自己' },
+  { type: 'budget', kind: 'func', sem: '卡堆与加号 = 从无到有补卡' },
+  { type: 'rebut', kind: 'func', sem: '禁止圈 = 作废本次效果' },
+  { type: 'retro', kind: 'func', sem: '多人 = 全体共同恢复' },
+  { type: 'expose', kind: 'func', sem: '眼睛 = 揭示亮牌' },
+  { type: 'incident', kind: 'func', sem: '警示三角 = 延时危险' },
+  { type: 'query', kind: 'func', sem: '多人加光芒 = 向全场发起质询' },
+  { type: 'sweep', kind: 'func', sem: '放射扫描 = 对全场逐位排查' },
+  { type: 'equip', kind: 'equip', sem: '齿轮 = 进入在册配备' },
+  { type: 'extra_slot', kind: 'equip', sem: '卡堆与加号 = 扩充容量' },
+  { type: 'guard', kind: 'equip', sem: '盾牌与十字 = 一次性挡击' },
+  { type: 'recycle', kind: 'equip', sem: '清单与勾 = 查漏补缺' },
+  { type: 'crossbow', kind: 'equip', sem: '双臂延展 = 追加需求不限次' },
+  { type: 'armor', kind: 'equip', sem: '盾牌与横线 = 伤害封顶' },
+  { type: 'insight', kind: 'equip', sem: '眼睛与光芒 = 多看一条' }
+];
+let codexOpen = false;
+
 // 两个倒计时共用同一个 250ms 巡检：大厅的补齐窗口与受击响应窗口各自独立判定
 setInterval(() => {
   if (state?.phase === 'lobby') tickBotCountdown();
@@ -94,6 +146,34 @@ $('btn-theme').onclick = () => {
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem(THEME_KEY, next); } catch {}
   syncThemeButton();
+};
+
+// 卡牌图鉴：侧栏入口切换；分类按钮只改展示。图鉴是只读说明，不碰游戏状态。
+function showCodex(on) {
+  codexOpen = on;
+  const codex = $('codex');
+  if (!codex) return;
+  codex.hidden = !on;
+  if (on) {
+    $('lobby').hidden = true;
+    $('board').hidden = true;
+    renderCodex('all');
+  } else if (state) {
+    render(state);
+  }
+}
+if ($('nav-codex')) $('nav-codex').onclick = e => { e.preventDefault(); showCodex(!codexOpen); };
+if (typeof document.querySelectorAll === 'function') {
+  document.querySelectorAll('.codex-tabs .btn').forEach(b => {
+    b.onclick = () => renderCodex(b.dataset.codex);
+  });
+}
+
+// 协作聊天折叠：默认收起、动态优先；点摘要条展开，不改任何数据
+if ($('chat-fold')) $('chat-fold').onclick = () => {
+  const bar = $('rightbar');
+  bar.dataset.chat = bar.dataset.chat === 'closed' ? 'open' : 'closed';
+  $('chat-fold-hint').textContent = bar.dataset.chat === 'closed' ? '点击展开' : '点击收起';
 };
 
 function loadIdentity() {
@@ -182,6 +262,18 @@ function render(s) {
   const phaseText = s.phase === 'lobby' ? '待登记' : s.phase === 'playing' ? '评审中' : '评审已结束';
   $('phase-label').textContent = phaseText;
   $('turn-label').textContent = s.seats[s.turnIndex]?.name || '—';
+  // 顺位横幅：当前顺位强锚点，数据全部来自服务端帧，前端不推算、不推进
+  const banner = $('turn-banner');
+  if (banner) {
+    banner.hidden = s.phase !== 'playing';
+    if (s.phase === 'playing') {
+      const tn = s.seats[s.turnIndex]?.name || '—';
+      const tail = isMine
+        ? (s.pushUnlimited ? ' · 追加需求不限（诸葛连弩在册）' : ' · 追加需求 1 次 · 其余不限')
+        : ' · 等待其完成处置';
+      $('turn-banner-text').textContent = tn + tail;
+    }
+  }
 
   if (s.phase === 'lobby') {
     $('lobby').hidden = false;
@@ -201,7 +293,7 @@ function render(s) {
     return;
   }
   $('lobby').hidden = true;
-  $('board').hidden = false;
+  $('board').hidden = !!codexOpen;
   $('input-duty').disabled = true;
   $('btn-start').hidden = true;
   $('btn-end').hidden = !(s.phase === 'playing' && isMine && !s.pending && !s.discard);
@@ -274,16 +366,18 @@ function render(s) {
   const nShield = (s.you?.hand || []).filter(c => c.type === 'shield').length;
   $('cards').innerHTML = [
     ['当前顺位', s.seats[s.turnIndex]?.name || '—', isMine ? '是你' : '等待中'],
-    ['剩余缓冲', mySeat ? mySeat.hp + ' / 3' : '—', !mySeat ? '—' : nShield > 0 ? '兜底 ' + nShield + ' 张' : '无兜底'],
+    ['剩余缓冲', mySeat ? mySeat.hp + ' / ' + (mySeat.maxHp || 3) : '—', !mySeat ? '—' : nShield > 0 ? '兜底 ' + nShield + ' 张' : '无兜底'],
     ['仍在评审', s.seats.filter(p => p.alive).length + ' / ' + s.seats.length, '本批次协作者'],
-    ['处置额度', s.playsLeft + ' 次', '本顺位剩余']
+    ['追加需求', isMine ? (s.pushUnlimited ? '不限' : (s.pushLeft > 0 ? '1 次' : '已用')) : '—',
+      isMine ? '加急交办 ' + (s.wineLeft > 0 ? '1 次' : '已用') : '本顺位额度']
   ].map(([label, num, note]) => `<div class="card"><div class="label">${label}</div><div class="num">${esc(num)}</div><div class="note">${esc(note)}</div></div>`).join('') +
     `<div class="card card-role"><div class="label">${esc(UI_TEXT.roleLabel)}</div><div class="num">${esc(dm.name)}</div><div class="note">${esc(dm.note)}</div></div>`;
 
   // 顺位不再有时限：提示里不出现倒计时，结束顺位完全由本人主动点
   // 等待响应期间处置一律 409，提示必须让位，否则屏幕上的提示与实际可达性是反的
   if (s.phase === 'over' || s.pending) notice('');
-  else if (isMine) notice('当前顺位是你，可提交 ' + s.playsLeft + ' 次处置；完成后点「' + UI_TEXT.endTurnLabel + '」');
+  else if (isMine) notice('当前顺位是你：追加需求 ' + (s.pushUnlimited ? '不限次' : '1 次')
+    + '、加急交办 1 次，其余不限；完成后点「' + UI_TEXT.endTurnLabel + '」');
   else notice('等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置');
 
   const canPlay = s.phase === 'playing' && isMine && s.playsLeft > 0 && !s.pending;
@@ -301,19 +395,20 @@ function render(s) {
     $('btn-discard').disabled = discardSel.length !== s.discard.count;
   }
   $('hand').innerHTML = handNow.map(c => {
-    const usedPush = c.type === 'push' && !!s.you?.pushUsed;
+    const usedPush = c.type === 'push' && !!s.you?.pushUsed && !s.pushUnlimited;
+    const usedWine = c.type === 'wine' && !!s.you?.wineUsed;
     const picked = needDiscard ? discardSel.includes(c.id) : selected === c.id;
-    const usable = needDiscard ? true : (canPlay && !usedPush);
+    const usable = needDiscard ? true : (canPlay && !usedPush && !usedWine);
     const cls = `hcard ${picked ? 'on' : ''} ${usable ? '' : 'off'}`;
     const meta = CARD[c.type] || { name: c.type, desc: UI_TEXT.equipDefaultNote };
     if (c.type === 'equip') {
       const em = EQUIPS[c.equip] || { name: UI_TEXT.equipKind, note: UI_TEXT.equipDefaultNote };
-      return `<div class="${cls} equip" data-card="${c.id}"><span class="hcard-kind">${esc(UI_TEXT.equipKind)}</span><b>${esc(em.name)}</b><span>${esc(em.note)}</span><span class="hcard-term">${esc(UI_TEXT.equipTerm)}</span></div>`;
+      return `<div class="${cls} equip" data-card="${c.id}">${aliasTag(EQUIP_ALIAS[c.equip] || '装备')}<span class="hcard-kind">${icon(EQUIP_ICON[c.equip] || 'i-equip')}${esc(UI_TEXT.equipKind)}</span><b>${esc(em.name)}</b><span>${esc(em.note)}</span><span class="hcard-term">${esc(UI_TEXT.equipTerm)}</span></div>`;
     }
     if (FUNC_TYPES.includes(c.type)) {
-      return `<div class="${cls} func" data-card="${c.id}"><span class="hcard-kind">${esc(UI_TEXT.funcKind)}</span><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
+      return `<div class="${cls} func" data-card="${c.id}">${aliasTag(CARD_ALIAS[c.type])}<span class="hcard-kind">${icon(CARD_ICON[c.type])}${esc(UI_TEXT.funcKind)}</span><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
     }
-    return `<div class="${cls}" data-card="${c.id}"><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
+    return `<div class="${cls}" data-card="${c.id}">${aliasTag(CARD_ALIAS[c.type])}<span class="hcard-kind">${icon(CARD_ICON[c.type])}基础</span><b>${esc(meta.name)}</b><span>${esc(meta.desc)}</span></div>`;
   }).join('') || '<div class="hint">暂无待处置卡</div>';
   $('hand').querySelectorAll('.hcard').forEach(el => el.onclick = () => {
     const id = el.dataset.card;
@@ -331,7 +426,8 @@ function render(s) {
       return;
     }
     if (!canPlay) return;
-    if (s.you?.pushUsed && (s.you.hand.find(c => c.id === id)?.type) === 'push') return;
+    if (s.you?.pushUsed && !s.pushUnlimited && (s.you.hand.find(c => c.id === id)?.type) === 'push') return;
+    if (s.you?.wineUsed && (s.you.hand.find(c => c.id === id)?.type) === 'wine') return;
     selected = selected === el.dataset.card ? null : el.dataset.card;
     // 点选后立刻同步高亮，不必等下一次广播；否则要等状态推送才看得到选中边框
     $('hand').querySelectorAll('.hcard').forEach(x =>
@@ -343,8 +439,10 @@ function render(s) {
   $('target-select').innerHTML = alive.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('') || '<option value="">无可处置对象</option>';
   $('hand-meta').textContent = '剩余缓冲 ' + (mySeat?.hp ?? '—');
   // 只有自己的顺位才有可用额度（服务端由此避免泄露他人额度），别处显示占位
-  $('plays-meta').textContent = '本顺位剩余处置 '
-    + (isMine && s.phase === 'playing' ? s.playsLeft : '—') + ' 次';
+  $('plays-meta').textContent = '本顺位额度 '
+    + (isMine && s.phase === 'playing'
+      ? `追加需求 ${s.pushUnlimited ? '不限' : (s.pushLeft > 0 ? '1' : '0')} · 加急交办 ${s.wineLeft > 0 ? '1' : '0'}`
+      : '—');
   refreshSelection();
   renderEquip(s); renderPlayers(s); renderLog(s); renderChat(s);
 }
@@ -409,7 +507,7 @@ function renderEquip(s) {
       const meta = k ? (EQUIPS[k] || { name: k, note: UI_TEXT.equipDefaultNote }) : null;
       const no = String(i + 1).padStart(2, '0');
       const drop = k && canDrop ? `<button class="btn slot-drop" data-equip="${esc(k)}">${esc(UI_TEXT.unequipLabel)}</button>` : '';
-      return `<div class="equip-slot ${k ? '' : 'empty'}" data-slot="${no}"><span class="slot-no">${no}</span><b>${k ? esc(meta.name) : esc(UI_TEXT.equipEmpty)}</b><span class="slot-note">${k ? esc(meta.note) : '—'}</span>${drop}</div>`;
+      return `<div class="equip-slot ${k ? '' : 'empty'}" data-slot="${no}"><span class="slot-no">${no}</span><b>${k ? icon(EQUIP_ICON[k]) + esc(meta.name) : esc(UI_TEXT.equipEmpty)}</b><span class="slot-note">${k ? esc(meta.note) : '—'}</span>${drop}</div>`;
     }).join('');
   $('equip-row').querySelectorAll('.slot-drop').forEach(b => {
     b.onclick = () => act({ type: 'unequip', equip: b.dataset.equip });
@@ -441,14 +539,28 @@ function refreshSelection() {
   }
   // 复核驳回只能在结算前的窗口里响应，主动出牌一律拦下（服务端同样会拒）
   const passive = !!card && card.type === 'rebut';
-  const pushUsed = !!card && card.type === 'push' && !!s?.you?.pushUsed;
-  $('btn-play').disabled = !(ok && !passive && !pushUsed && (!needTarget || $('target-select').value));
+  const pushUsed = !!card && card.type === 'push' && !!s?.you?.pushUsed && !s?.pushUnlimited;
+  const wineUsed = !!card && card.type === 'wine' && !!s?.you?.wineUsed;
+  $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed && (!needTarget || $('target-select').value));
   $('play-hint').textContent = !card ? '先选一张待处置卡' :
     pushUsed ? '本顺位已用过追加需求，下个顺位再用' :
+      wineUsed ? '本顺位已用过加急交办，下个顺位再用' :
       card.type === 'equip' ? UI_TEXT.equipTerm :
         passive ? '这张只能在锦囊结算前响应' :
           needTarget ? (scoped ? '指定处置对象与处置范围' : '指定处置对象') :
             (CARD[card.type]?.desc || '提交后即时生效');
+  // 下一步引导：按优先级择一，全部派生自服务端帧与本机选择，不让位给本地判定
+  const guide = $('guide-line');
+  if (guide) {
+    let g = '';
+    if (s?.pending) g = '有窗口待响应，请先在上方处理';
+    else if (s?.phase === 'playing' && s.discard?.playerId === s.you?.id) g = '本顺位结束前需弃置多余待处置卡';
+    else if (s?.phase === 'playing' && isMine && !card) g = '选中一张待处置卡开始；也可直接点上方协作者设为处置对象';
+    else if (s?.phase === 'playing' && isMine && card) g = '确认对象后提交，或点「结束当前顺位」让出顺位';
+    else if (s?.phase === 'playing') g = '等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置';
+    $('guide-text').textContent = g;
+    guide.hidden = !g;
+  }
 }
 
 function renderPlayers(s) {
@@ -460,9 +572,26 @@ function renderPlayers(s) {
     const dutyText = dm ? ` · 职能：${esc(dm.name || p.duty)}${dm.short ? ' · 常驻：' + esc(dm.short) : ''}` : ' · 职能：待分配';
     const choice = s.phase === 'lobby' && p.dutyChoice ? ` · 意向：${esc(ROLES[p.dutyChoice]?.name || p.dutyChoice)}` : '';
     const eqText = (p.equip || []).map(k => EQUIPS[k]?.name || k).join('、') || UI_TEXT.equipEmpty;
+    const isTurn = s.phase === 'playing' && s.seats[s.turnIndex]?.id === p.id;
+    const rowCls = cls + (isTurn ? ' turn' : '');
+    const seatNo = String(i + 1).padStart(2, '0');
+    const turnTag = isTurn ? '<span class="turn-tag">当前顺位</span>' : '';
     // 配备单独成行：右栏窄，和职能/缓冲挤一行会被裁掉看不到对方配备
-    return `<div class="${cls}" data-tone="${tone}"><b>${esc(p.name)}</b>${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/3 · 待处置 ${p.handCount} · ${statusText}${p.incident ? ' · 事故中' : ''}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
+    return `<div class="${rowCls}" data-tone="${tone}" data-seat="${esc(p.id)}"><span class="seat-badge">${seatNo}</span><b>${esc(p.name)}</b>${turnTag}${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/${p.maxHp || 3} · 待处置 ${p.handCount} · ${statusText}${p.incident ? ' · 事故中' : ''}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
   }).join('');
+  // 点协作者卡设为处置对象：等价于操作「处置对象」下拉，只在本方可处置且需要对象时生效
+  const sel = $('target-select');
+  $('players').querySelectorAll('.prow[data-seat]').forEach(row => {
+    row.onclick = () => {
+      const playable = s.phase === 'playing' && s.seats[s.turnIndex]?.id === s.you?.id
+        && s.playsLeft > 0 && !s.pending && !s.discard;
+      const card = s.you?.hand?.find(c => c.id === selected);
+      const needTarget = !!card && ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
+      if (!playable || !needTarget || !sel) return;
+      const id = row.dataset.seat;
+      if ([...sel.options].some(o => o.value === id)) { sel.value = id; refreshSelection(); }
+    };
+  });
 }
 
 function renderChat(s) {
@@ -476,6 +605,22 @@ function renderChat(s) {
     return `<div class="crow"><time>${t}</time><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>`;
   }).join('') || '<div class="crow"><span>暂无消息</span></div>';
   if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+// 卡牌图鉴：静态展示各类型图标与语义；category 过滤只影响展示，不触碰任何游戏状态
+function renderCodex(category) {
+  const grid = $('codex-grid');
+  if (!grid) return;
+  const cat = category || 'all';
+  grid.innerHTML = CODEX.filter(c => cat === 'all' || c.kind === cat).map(c => {
+    const sid = c.kind === 'equip' ? (EQUIP_ICON[c.type] || 'i-equip') : (CARD_ICON[c.type] || 'i-equip');
+    const nm = c.kind === 'equip' ? (EQUIPS[c.type]?.name || CARD[c.type]?.name || c.type) : (CARD[c.type]?.name || c.type);
+    const kindLabel = c.kind === 'equip' ? UI_TEXT.equipKind : c.kind === 'func' ? UI_TEXT.funcKind : '基础';
+    return `<div class="codex-item"><div class="ci-ico">${icon(sid)}</div><div class="ci-name">${esc(nm)} <span class="badge">${esc(kindLabel)}</span></div><div class="ci-desc">${esc(CARD[c.type]?.desc || EQUIPS[c.type]?.note || '')}</div><div class="ci-sem">${esc(c.sem)}</div></div>`;
+  }).join('');
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('.codex-tabs .btn').forEach(b => b.classList.toggle('on', b.dataset.codex === cat));
+  }
 }
 
 function renderLog(s) {

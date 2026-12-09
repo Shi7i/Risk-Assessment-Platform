@@ -277,40 +277,55 @@ const T = CFG.TEXT;
     check('S2 使用后发起方额度未退还', (await state(A, room.batch)).playsLeft === playsBefore - 1);
 
     // ---------- 第 7 条 / N13：用掉后再次被命中，必然扣缓冲 ----------
-    // 追加需求每顺位限一次，第二发必须等下一轮顺位回到 A
-    let as3 = await state(A, room.batch);
-    for (let spin = 0; spin < 200 && as3 && as3.phase === 'playing'; spin++) {
-      if (as3.pending) { await settleAny(room, as3); as3 = await state(A, room.batch); continue; }
-      if (as3.seats[as3.turnIndex]?.id === A.playerId
-        && myHand(as3).some(c => c.type === 'push') && !as3.you.pushUsed) break;
-      const curId = as3.seats[as3.turnIndex]?.id;
-      const cur = curId === A.playerId ? A : B;
-      const cs = await state(cur, room.batch);
-      if (cs && cs.seats[cs.turnIndex]?.id === curId) {
-        const safe = myHand(cs).find(c => c.type !== 'shield' && c.type !== 'rebut'
-          && !(c.type === 'push' && cs.you.pushUsed));
-        if (safe) {
-          const body = { type: 'play', cardId: safe.id };
-          if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(safe.type)) body.targetId = curId === A.playerId ? B.playerId : A.playerId;
-          await act(cur, room.batch, body);
-        } else await act(cur, room.batch, { type: 'end_turn' });
+    // 独立重开几桌重试：前序场景可能已把牌堆 / 缓冲耗尽，在同一桌继续等很容易构造不出第二发。
+    // 每桌流程：第一发被兜底挡下（兜底清零）→ 等到 A 能再打追加需求 → 第二发必然扣减。
+    let s3done = false;
+    for (let attempt = 0; attempt < 9 && !s3done; attempt++) {
+      const sc3 = await shieldScene({ need: { push: 2 }, minPlays: 2, noGuard: true });
+      if (!sc3) continue;
+      const { room: r3, A: a3, B: b3, s: st3 } = sc3;
+      const first = myHand(st3).find(c => c.type === 'push');
+      await act(a3, r3.batch, { type: 'play', cardId: first.id, targetId: b3.playerId });
+      let bst = await state(b3, r3.batch);
+      if (bst && bst.pending) {
+        await act(b3, r3.batch, { type: 'respond', use: true });
+        bst = await state(b3, r3.batch);
       }
-      as3 = await state(A, room.batch);
-    }
-    const push2 = as3 && myHand(as3).find(c => c.type === 'push');
-    if (push2 && as3.playsLeft > 0 && as3.seats[as3.turnIndex]?.id === A.playerId) {
-      await act(A, room.batch, { type: 'play', cardId: push2.id, targetId: B.playerId });
-      let bs3 = await state(B, room.batch);
-      if (bs3.pending) {   // 目标手里还有第二张兜底：按放弃结算，第二发照样扣减
-        await act(B, room.batch, { type: 'respond', use: false });
-        bs3 = await state(B, room.batch);
+      // 必须是「恰好一张兜底、且已被这次挡掉」，否则这一桌不满足"同一张兜底"的前提
+      if (!bst || shieldsIn(myHand(bst)) !== 0) continue;
+
+      let as3 = await state(a3, r3.batch);
+      for (let spin = 0; spin < 120 && as3 && as3.phase === 'playing'; spin++) {
+        if (as3.pending) { await settleAny(r3, as3); as3 = await state(a3, r3.batch); continue; }
+        // 诸葛连弩在册时「追加需求每顺位一次」已解除，本顺位即可打第二发；
+        // 未装备则等下一轮顺位回到 A（pushUsed 归零）。
+        // 目标若挂着加急通道 / 复核护栏，第二发会被挡下或封顶，等它消耗掉再打。
+        const crossbowOn = (as3.you?.equip || []).includes('crossbow');
+        const bSeatNow = as3.seats.find(p => p.id === b3.playerId);
+        const bClean = !(bSeatNow?.equip || []).some(k => k === 'guard' || k === 'armor');
+        if (as3.seats[as3.turnIndex]?.id === a3.playerId && bClean && as3.playsLeft > 0
+          && myHand(as3).some(c => c.type === 'push') && (!as3.you.pushUsed || crossbowOn)) break;
+        const curIdx = as3.seats[as3.turnIndex]?.id === a3.playerId ? 0 : 1;
+        await idleTurn(r3, curIdx);
+        as3 = await state(a3, r3.batch);
+      }
+
+      const push2 = as3 && myHand(as3).find(c => c.type === 'push');
+      if (!push2 || as3.playsLeft <= 0 || as3.seats[as3.turnIndex]?.id !== a3.playerId) continue;
+      // 基线取「第二发打出前一刻」的血量：中途可能有人打出团队复盘回血，用开场的旧值会误判
+      const hpJustBefore = seatOf(as3, b3).hp;
+      await act(a3, r3.batch, { type: 'play', cardId: push2.id, targetId: b3.playerId });
+      let bs3 = await state(b3, r3.batch);
+      if (bs3.pending) {   // 目标手里又有了兜底：按放弃结算，第二发照样扣减
+        await act(b3, r3.batch, { type: 'respond', use: false });
+        bs3 = await state(b3, r3.batch);
       }
       check('S3 同一张兜底挡不住第二次命中（第二发必然扣减）',
-        bs3.pending === null && seatOf(bs3, B).hp < hpBefore,
-        `hp=${seatOf(bs3, B).hp}`);
-    } else {
-      check('S3 同一张兜底挡不住第二次命中（第二发必然扣减）', false, '未构造第二发');
+        bs3.pending === null && seatOf(bs3, b3).hp < hpJustBefore,
+        `hp=${seatOf(bs3, b3).hp} / 打出前=${hpJustBefore}`);
+      s3done = true;
     }
+    if (!s3done) check('S3 同一张兜底挡不住第二次命中（第二发必然扣减）', false, '未构造第二发');
   }
 }
 
@@ -485,7 +500,13 @@ const T = CFG.TEXT;
     await act(B, room.batch, { type: 'respond', use: true });
     const bs1 = await state(B, room.batch);
     check('S8 使用兜底 → 加急通道仍在装备位', (bs1.you.equip || []).includes('guard'));
-    check('S8 使用兜底 → 手牌恰好 -1 张', shieldsIn(myHand(bs1)) === shields0 - 1, `${shields0}→${shieldsIn(myHand(bs1))}`);
+    // 经理职能「抵消成功后补查阅一条」会在同一次结算里补回一张，故手牌期望是 -1 +1；
+    // 其余职能恒为 -1。判定按是否出现该条日志决定，避免把新职能误判成"没扣牌"。
+    const mgrDrew = (bs1.log || []).some(l => l.text.includes('抵消成功后补查阅一条'));
+    const hand0 = myHand(bs0).length, hand1 = myHand(bs1).length;
+    check('S8 使用兜底 → 手牌恰好 -1 张',
+      hand1 - hand0 === (mgrDrew ? 0 : -1),
+      `${hand0}→${hand1} 经理补查阅=${mgrDrew} 兜底 ${shields0}→${shieldsIn(myHand(bs1))}`);
     check('S8 使用兜底 → 缓冲不变', seatOf(bs1, B).hp === seatOf(bs0, B).hp);
   } else {
     check('S8 使用兜底 → 加急通道仍在装备位', false, '未构造');
@@ -595,17 +616,23 @@ const T = CFG.TEXT;
     const used = await state(B, room.batch);
     check('S10 使用兜底后缓冲不变（未因低缓冲出局）', seatOf(used, B).hp === seatOf(sc.b, B).hp,
       `hp=${seatOf(used, B).hp}`);
+    // 低缓冲会跨越多个自身顺位持续补牌，累计总数不等于"本顺位补 1 张"，改用增量判断。
+    // 顺位开始的自然摸牌也可能直接摸到兜底——按「手里已有兜底则不补」的规则，此时职能不补牌才是对的，
+    // 因此功能级断言看结果（低缓冲顺位开始时手里必有兜底），补牌条件本身由下方源码条件断言覆盖。
+    const mgrBefore = mgrCount();
     const turn = await waitTurn(room, 1, 80);
     track(turn);
     const bs2 = track(await state(B, room.batch));
     const seatB = bs2.seats.find(p => p.id === B.playerId);
-    check('S10 经理低缓冲顺位开始补 1 张兜底', !!turn && mgrCount() === 1 && shieldsIn(myHand(bs2)) >= 1,
-      `补牌记录=${mgrCount()} 手牌=${shieldsIn(myHand(bs2))} 职能=${seatB.duty} `
+    const gained = mgrCount() - mgrBefore;
+    check('S10 经理低缓冲顺位开始补 1 张兜底',
+      !!turn && shieldsIn(myHand(bs2)) >= 1 && gained <= 1,
+      `新增补牌=${gained}（此前 ${mgrBefore}） 手牌=${shieldsIn(myHand(bs2))} 职能=${seatB.duty} `
       + `手牌数=${myHand(bs2).length}/${bs2.you.handLimit} hp=${seatB.hp} turn=${!!turn}`);
     // 「已有兜底 / 手牌已满则不补」是条件级约束，逐回合跑容易撞上补牌记录滚出日志窗口，改为核源码条件
     const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
     check('S10 经理补牌条件含「手里已有兜底则不补、手牌未满才补」',
-      /p\.duty === 'manager' && p\.hp <= 1\s*\n\s*&& !p\.hand\.some\(c => c\.type === 'shield'\) && p\.hand\.length < handLimitFor\(p\)/.test(srv));
+      /p\.duty === 'manager' && p\.hp <= 2\s*\n\s*&& !p\.hand\.some\(c => c\.type === 'shield'\) && p\.hand\.length < handLimitFor\(p\)/.test(srv));
   }
 }
 
