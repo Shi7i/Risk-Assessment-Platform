@@ -137,7 +137,7 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
     || playable[0];
   if (card) {
     const body = { type: 'play', cardId: card.id };
-    if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type)) body.targetId = c.playerId;
+    if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(card.type)) body.targetId = c.playerId;
     const r = await act(a, b, body);
     const s1 = await state(a, b);
     check('T3b 额度 > 0 时不会自动推进',

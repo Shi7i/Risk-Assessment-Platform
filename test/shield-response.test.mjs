@@ -735,6 +735,8 @@ async function pushWithWine(room, A, B, needArmor) {
   const eq = bs.you.equip || [];
   if (needArmor ? !eq.includes('armor') : eq.length) return null;
   if (needArmor && eq.filter(k => k !== 'armor').length) return null;
+  // 直通审批在册时无视护栏封顶；护栏封顶场景必须排除攻击者带该配备的样本
+  if (needArmor && (as0.you.equip || []).includes('pierce')) return null;
   const wine = myHand(as0).find(c => c.type === 'wine');
   const push = myHand(as0).find(c => c.type === 'push');
   if (!wine || !push) return null;

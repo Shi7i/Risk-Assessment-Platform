@@ -9,14 +9,23 @@ const CARD = {
   duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
   teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备；无可撤时改为补查阅一条' },
   budget: { name: '预算追加', desc: '自己补查两条待处置卡（受上限约束）' },
-  rebut: { name: '复核驳回', desc: '任意锦囊生效前打出，抵消其本次效果' },
+  rebut: { name: '复核驳回', desc: '锦囊生效前打出，抵消一名目标的那一份；可抵消另一张驳回，延时锦囊须在判定时抵消' },
   retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
   expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
   incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' },
   query: { name: '集中质询', desc: '对所有其他协作者按座位顺序逐个问询：提交一张追加需求可规避，也可选择不出，缓冲 -1' },
-  sweep: { name: '全域排查', desc: '对所有其他协作者按座位顺序逐个问询：出示一张风险兜底可规避，也可选择不出，缓冲 -1' }
+  sweep: { name: '全域排查', desc: '对所有其他协作者按座位顺序逐个问询：出示一张风险兜底可规避，也可选择不出，缓冲 -1' },
+  fire_push: { name: '重点督办', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
+  thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
+  suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的摸牌与处置' },
+  harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条（受上限约束）' },
+  chain: { name: '关联追责', desc: '指定对象与你建立关联；任一方受属性扣减时同等传导给对方，传导后解除' }
 };
-const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'];
+const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain'];
+// 三类「杀」共用每顺位 1 次额度，前端据此做置灰与提示（与服务端 PUSH_TYPES 对齐）
+const PUSH_TYPES = ['push', 'fire_push', 'thunder_push'];
+// 需要指定处置对象的牌型（与服务端 play 意图的 needTarget 对齐）
+const TARGET_TYPES = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'];
 let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
 let state = null;
 let selected = null;
@@ -87,21 +96,25 @@ const CARD_ICON = {
   push: 'i-push', shield: 'i-shield', heal: 'i-heal', wine: 'i-wine', equip: 'i-equip',
   duel: 'i-duel', teardown: 'i-teardown', steal: 'i-steal', budget: 'i-budget',
   rebut: 'i-rebut', retro: 'i-retro', expose: 'i-expose', incident: 'i-incident',
-  query: 'i-query', sweep: 'i-sweep'
+  query: 'i-query', sweep: 'i-sweep',
+  fire_push: 'i-fire_push', thunder_push: 'i-thunder_push',
+  suspend: 'i-suspend', harvest: 'i-harvest', chain: 'i-chain'
 };
 const EQUIP_ICON = {
   extra_slot: 'i-extra_slot', guard: 'i-guard', recycle: 'i-recycle',
-  crossbow: 'i-crossbow', armor: 'i-armor', insight: 'i-insight'
+  crossbow: 'i-crossbow', armor: 'i-armor', insight: 'i-insight',
+  pierce: 'i-pierce', twin: 'i-twin'
 };
 // 原名角标：牌面右上角的极小字，只做「这张相当于哪张」的速认，不参与任何判定。
 // 用玩家惯用简称，控制在 2 字以内，避免抢走牌名的主体地位。
 const CARD_ALIAS = {
   push: '杀', shield: '闪', heal: '桃', wine: '酒', equip: '装备',
   duel: '决斗', teardown: '拆', steal: '顺', budget: '无中', rebut: '无懈',
-  retro: '桃园', expose: '火攻', incident: '闪电', query: '南蛮', sweep: '万箭'
+  retro: '桃园', expose: '火攻', incident: '闪电', query: '南蛮', sweep: '万箭',
+  fire_push: '火杀', thunder_push: '雷杀', suspend: '乐', harvest: '五谷', chain: '铁索'
 };
 // 复核清单 / 旁听席位没有对应原牌，留空不硬凑
-const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩' };
+const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩', pierce: '青釭', twin: '丈八' };
 function icon(id) { return id ? `<svg class="ic"><use href="#${esc(id)}"/></svg>` : ''; }
 // 角标只在有原名映射时渲染；空串表示「没有对应原牌」，宁缺不凑
 const aliasTag = t => t ? `<span class="hcard-alias">${esc(t)}</span>` : '';
@@ -122,13 +135,20 @@ const CODEX = [
   { type: 'incident', kind: 'func', sem: '警示三角 = 延时危险' },
   { type: 'query', kind: 'func', sem: '多人加光芒 = 向全场发起质询' },
   { type: 'sweep', kind: 'func', sem: '放射扫描 = 对全场逐位排查' },
+  { type: 'fire_push', kind: 'basic', sem: '箭头加火苗 = 带标记的属性处置' },
+  { type: 'thunder_push', kind: 'basic', sem: '箭头加闪电 = 带标记的属性处置' },
+  { type: 'suspend', kind: 'func', sem: '暂停符 = 下个顺位判定跳过' },
+  { type: 'harvest', kind: 'func', sem: '麦穗与容器 = 全场轮流领取' },
+  { type: 'chain', kind: 'func', sem: '双环相扣 = 受属性扣减时传导' },
   { type: 'equip', kind: 'equip', sem: '齿轮 = 进入在册配备' },
   { type: 'extra_slot', kind: 'equip', sem: '卡堆与加号 = 扩充容量' },
   { type: 'guard', kind: 'equip', sem: '盾牌与十字 = 一次性挡击' },
   { type: 'recycle', kind: 'equip', sem: '清单与勾 = 查漏补缺' },
   { type: 'crossbow', kind: 'equip', sem: '双臂延展 = 追加需求不限次' },
   { type: 'armor', kind: 'equip', sem: '盾牌与横线 = 伤害封顶' },
-  { type: 'insight', kind: 'equip', sem: '眼睛与光芒 = 多看一条' }
+  { type: 'insight', kind: 'equip', sem: '眼睛与光芒 = 多看一条' },
+  { type: 'pierce', kind: 'equip', sem: '盾牌与竖线 = 无视封顶' },
+  { type: 'twin', kind: 'equip', sem: '双箭头 = 两条合并提交一次' }
 ];
 let codexOpen = false;
 
@@ -140,8 +160,18 @@ setInterval(() => {
 
 // 外观：首帧主题由 <head> 内联脚本设定（避免闪白），这里只负责按钮文字与切换
 const THEME_KEY = 'lc-theme-v1';
+const THEMES = [
+  ['light', '浅色'], ['dark', '深色'], ['graphite', '石墨灰'], ['paper', '暖米纸'],
+  ['celadon', '青瓷墨'], ['amber', '琥珀终端'], ['bamboo', '竹青纸'],
+  ['pine', '松林夜'], ['mint', '薄荷终端']
+];
+function currentThemeIndex() {
+  const cur = document.documentElement.dataset.theme;
+  const i = THEMES.findIndex(t => t[0] === cur);
+  return i < 0 ? 0 : i;
+}
 function syncThemeButton() {
-  $('btn-theme').textContent = document.documentElement.dataset.theme === 'dark' ? '外观：深色' : '外观：浅色';
+  $('btn-theme').textContent = '外观：' + THEMES[currentThemeIndex()][1];
 }
 syncThemeButton();
 // 打开页面就先填上上次用过的工位名，换批次 / 离席后也不会丢
@@ -150,7 +180,7 @@ if (!$('input-name').value.trim()) {
   if (saved) $('input-name').value = saved;
 }
 $('btn-theme').onclick = () => {
-  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  const next = THEMES[(currentThemeIndex() + 1) % THEMES.length][0];
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem(THEME_KEY, next); } catch {}
   syncThemeButton();
@@ -213,6 +243,8 @@ async function act(body) {
   if (!r.ok) {
     const map = {
       PUSH_USED: '本顺位已用过追加需求',
+      NO_TWIN: '需先在册「合并呈报」配备',
+      NO_PARTNER: '没有可搭配的第二张待处置卡',
       NO_DISCARD: '当前不需要弃牌',
       BAD_COUNT: '弃牌张数不符，请按提示选够',
       BAD_CARD: '选中的牌已不在手牌里，请重新选择'
@@ -426,7 +458,7 @@ function render(s) {
     $('btn-discard').disabled = discardSel.length !== s.discard.count;
   }
   $('hand').innerHTML = handNow.map(c => {
-    const usedPush = c.type === 'push' && !!s.you?.pushUsed && !s.pushUnlimited;
+    const usedPush = PUSH_TYPES.includes(c.type) && !!s.you?.pushUsed && !s.pushUnlimited;
     const usedWine = c.type === 'wine' && !!s.you?.wineUsed;
     const picked = needDiscard ? discardSel.includes(c.id) : selected === c.id;
     const usable = needDiscard ? true : (canPlay && !usedPush && !usedWine);
@@ -457,7 +489,7 @@ function render(s) {
       return;
     }
     if (!canPlay) return;
-    if (s.you?.pushUsed && !s.pushUnlimited && (s.you.hand.find(c => c.id === id)?.type) === 'push') return;
+    if (s.you?.pushUsed && !s.pushUnlimited && PUSH_TYPES.includes(s.you.hand.find(c => c.id === id)?.type)) return;
     if (s.you?.wineUsed && (s.you.hand.find(c => c.id === id)?.type) === 'wine') return;
     selected = selected === el.dataset.card ? null : el.dataset.card;
     // 点选后立刻同步高亮，不必等下一次广播；否则要等状态推送才看得到选中边框
@@ -550,7 +582,7 @@ function refreshSelection() {
   const card = s?.you?.hand?.find(c => c.id === selected);
   const isMine = s?.seats[s.turnIndex]?.id === s.you?.id;
   const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending;
-  const needTarget = !!card && ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
+  const needTarget = !!card && TARGET_TYPES.includes(card.type);
   const scoped = !!card && (card.type === 'steal' || card.type === 'teardown');
   $('scope-field').hidden = !scoped;
   // 选「在册配备」时才列对方的具体配备；对方没配备时该选项禁用，避免提交后吃 409
@@ -570,9 +602,20 @@ function refreshSelection() {
   }
   // 复核驳回只能在结算前的窗口里响应，主动出牌一律拦下（服务端同样会拒）
   const passive = !!card && card.type === 'rebut';
-  const pushUsed = !!card && card.type === 'push' && !!s?.you?.pushUsed && !s?.pushUnlimited;
+  const pushUsed = !!card && PUSH_TYPES.includes(card.type) && !!s?.you?.pushUsed && !s?.pushUnlimited;
   const wineUsed = !!card && card.type === 'wine' && !!s?.you?.wineUsed;
   $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed && (!needTarget || $('target-select').value));
+  // 合并呈报：在册「合并呈报」时，选一张非响应卡即可把它与另一张自动搭配成一次追加需求。
+  // 只在杀额度未用、已选对象、且手里还有第二张可搭配卡时出现，避免提交后吃 409。
+  const canMerge = !!card && !PUSH_TYPES.includes(card.type) && card.type !== 'shield'
+    && card.type !== 'rebut' && card.type !== 'wine' && card.type !== 'equip'
+    && !!s?.you?.equip?.includes('twin') && !s?.you?.pushUsed && !s?.pushUnlimited
+    && !!$('target-select').value
+    && (s.you.hand || []).some(c => c.id !== card.id && c.type !== 'shield' && c.type !== 'rebut');
+  if ($('btn-merge')) {
+    $('btn-merge').hidden = !(ok && canMerge);
+    $('btn-merge').disabled = !(ok && canMerge);
+  }
   $('play-hint').textContent = !card ? '先选一张待处置卡' :
     pushUsed ? '本顺位已用过追加需求，下个顺位再用' :
       wineUsed ? '本顺位已用过加急交办，下个顺位再用' :
@@ -607,8 +650,10 @@ function renderPlayers(s) {
     const rowCls = cls + (isTurn ? ' turn' : '');
     const seatNo = String(i + 1).padStart(2, '0');
     const turnTag = isTurn ? '<span class="turn-tag">当前顺位</span>' : '';
+    const linkedWith = p.chainedWith ? (s.seats.find(q => q.id === p.chainedWith)?.name || '') : '';
+    const stateTags = `${p.incident ? ' · 事故中' : ''}${p.suspended ? ' · 待判定' : ''}${linkedWith ? ' · 关联 ' + esc(linkedWith) : ''}`;
     // 配备单独成行：右栏窄，和职能/缓冲挤一行会被裁掉看不到对方配备
-    return `<div class="${rowCls}" data-tone="${tone}" data-seat="${esc(p.id)}"><span class="seat-badge">${seatNo}</span><b>${esc(p.name)}</b>${turnTag}${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/${p.maxHp || 3} · 待处置 ${p.handCount} · ${statusText}${p.incident ? ' · 事故中' : ''}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
+    return `<div class="${rowCls}" data-tone="${tone}" data-seat="${esc(p.id)}"><span class="seat-badge">${seatNo}</span><b>${esc(p.name)}</b>${turnTag}${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/${p.maxHp || 3} · 待处置 ${p.handCount} · ${statusText}${stateTags}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
   }).join('');
   // 点协作者卡设为处置对象：等价于操作「处置对象」下拉，只在本方可处置且需要对象时生效
   const sel = $('target-select');
@@ -617,7 +662,7 @@ function renderPlayers(s) {
       const playable = s.phase === 'playing' && s.seats[s.turnIndex]?.id === s.you?.id
         && s.playsLeft > 0 && !s.pending && !s.discard;
       const card = s.you?.hand?.find(c => c.id === selected);
-      const needTarget = !!card && ['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type);
+      const needTarget = !!card && TARGET_TYPES.includes(card.type);
       if (!playable || !needTarget || !sel) return;
       const id = row.dataset.seat;
       if ([...sel.options].some(o => o.value === id)) { sel.value = id; refreshSelection(); }
@@ -802,11 +847,18 @@ $('btn-play').onclick = async () => {
   const card = state?.you?.hand?.find(c => c.id === selected);
   if (!card) return;
   const body = { type: 'play', cardId: card.id };
-  if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type)) body.targetId = $('target-select').value;
+  if (TARGET_TYPES.includes(card.type)) body.targetId = $('target-select').value;
   if (card.type === 'steal' || card.type === 'teardown') {
     body.stealFrom = $('scope-select').value;
     if (body.stealFrom === 'equip' && $('equip-pick-select').value) body.equipKey = $('equip-pick-select').value;
   }
+  selected = null;
+  await act(body);
+};
+if ($('btn-merge')) $('btn-merge').onclick = async () => {
+  const card = state?.you?.hand?.find(c => c.id === selected);
+  if (!card) return;
+  const body = { type: 'merge_push', cardId: card.id, targetId: $('target-select').value };
   selected = null;
   await act(body);
 };

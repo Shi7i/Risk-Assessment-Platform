@@ -294,8 +294,8 @@ let onSeatVisible = 0, offSeatVisible = 0;
 
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
-  // 基线随样式演进更新（当前 186：UI 重设计新增顺位横幅 / 响应横幅 / 内联图标 / 卡牌图鉴 / 聊天折叠 / 氛围带 / 原名角标）
-  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 186, `规则块=${blocks} / 基线 186`);
+  // 基线随样式演进更新（当前 193：UI 重设计 + 原名角标 + 新增 7 套主题）
+  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 202, `规则块=${blocks} / 基线 202`);
   check('T4 无两枚按钮的专属 CSS', !/#btn-exit|#btn-return|\.exit-button/.test(css));
 
   check('T4 在场帧 exit 可见次数 = 5', onSeatVisible === 5, `可见=${onSeatVisible}`);

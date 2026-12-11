@@ -222,7 +222,8 @@ async function ensureShield(room, idx, maxSteps = 140, noSteal = false) {
 }
 
 // 单个伤害场景：返回第一次追加需求的 delta；带 block 时再打第二张验证加成未被吃掉
-async function runDamageCase(spec, maxAttempts = 30) {
+// 牌池扩到 20 类后 push / wine 权重下调，凑「多张 push + wine + 防线」组合概率降低，放宽尝试预算
+async function runDamageCase(spec, maxAttempts = 120) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const room = await makeRoom(spec.n, spec.n === 2 ? ['甲', '乙'] : ['甲', '乙', '丙']);
     const actor = room.players[0], target = room.players[1];
@@ -235,14 +236,15 @@ async function runDamageCase(spec, maxAttempts = 30) {
     if (!spec.armor && !spec.guard) await stripOtherEquips(room, 1, null);
     const needs = { push: spec.block ? 2 : 1 };
     if (spec.wine) needs.wine = 1;
-    // 挡下场景需要 3 次处置：先让受控方在册「并行处置」（本顺位起次数 +1），再凑牌
-    if (spec.block && !await ensureEquip(room, 0, 'crossbow', 800, noSteal)) continue;
-    let ready = await readyActor(room, 0, needs, 200, noSteal);
+    // 挡下场景需要 3 次处置：先让受控方在册「诸葛连弩」（追加需求不限次），再凑牌。
+    // 配备子类 6→8、push 权重下调后，凑「连弩 + 酒 + 两张追加需求 + 对方兜底」概率更低，放宽预算。
+    if (spec.block && !await ensureEquip(room, 0, 'crossbow', 1600, noSteal)) continue;
+    let ready = await readyActor(room, 0, needs, 400, noSteal);
     if (!ready) continue;
     if (spec.block && (ready.s.playsLeft < 3 || !(ready.s.you.equip || []).includes('crossbow'))) {
-      // 本顺位次数不够：交出去，等下一轮开局时并行处置再 +1
+      // 本顺位次数不够：交出去，等下一轮开局时连弩仍解禁
       await act(actor, room.batch, { type: 'end_turn' });
-      ready = await readyActor(room, 0, needs, 200, noSteal);
+      ready = await readyActor(room, 0, needs, 400, noSteal);
       if (!ready || ready.s.playsLeft < 3 || !(ready.s.you.equip || []).includes('crossbow')) continue;
     }
 
@@ -273,6 +275,8 @@ async function runDamageCase(spec, maxAttempts = 30) {
     }
     const beforeS = await state(actor, room.batch);
     if (!beforeS || beforeS.phase !== 'playing') continue;
+    // 直通审批在册时无视对方护栏封顶；护栏封顶场景必须排除发起方带该配备的样本
+    if (spec.armor && seatOf(beforeS, actor)?.equip?.includes('pierce')) continue;
     const beforeHp = seatOf(beforeS, target).hp;
     const pushes = beforeS.you.hand.filter(c => c.type === 'push');
     if (!pushes.length) continue;
@@ -514,7 +518,7 @@ const T = (await cfgRes.json()).TEXT;
   for (const spec of cases) {
     // 加急通道是 6 个配备子类之一（≈1.3%/抽），且必须在被挡下前一直留在场；
     // 纯概率构造，给它更高的重试预算，避免偶发"未构造出"。
-    const out = await runDamageCase(spec, spec.block ? 600 : (spec.guard ? 200 : 80));
+    const out = await runDamageCase(spec, spec.block ? 1200 : (spec.guard ? 300 : 160));
     check(`伤害场景可构造：${spec.name}`, !!out, out ? `尝试 ${out.attempt + 1} 次` : '未构造出');
     if (!out) continue;
     check(`伤害 delta：${spec.name} = ${spec.expect}`, out.delta === spec.expect, `实际 ${out.delta}`);

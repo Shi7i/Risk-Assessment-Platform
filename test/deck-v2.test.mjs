@@ -129,7 +129,7 @@ async function driveFor(room, idx, needs, maxSteps = 260) {
     const spare = hand.find(c => !keep.has(c.type));
     if (spare) {
       const body = { type: 'play', cardId: spare.id };
-      if (['duel', 'teardown', 'expose', 'incident', 'steal'].includes(spare.type)) {
+      if (['duel', 'teardown', 'expose', 'incident', 'steal', 'push', 'fire_push', 'thunder_push', 'suspend', 'chain'].includes(spare.type)) {
         body.targetId = room.players.find(q => q.playerId !== p.playerId)?.playerId;
       }
       await act(p, room.batch, body);
@@ -161,16 +161,16 @@ const T = CFG.TEXT;
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const types = Object.keys(cfg.DECK);
   const sum = types.reduce((a, k) => a + cfg.DECK[k], 0);
-  check('V1 牌池 15 类', types.length === 15, types.join(','));
+  check('V1 牌池 20 类', types.length === 20, types.join(','));
   check('V1 权重合计 = 1', Math.abs(sum - 1) < 1e-9, `sum=${sum}`);
   check('V1 已删 scatter / double', !types.includes('scatter') && !types.includes('double'));
-  check('V1 锦囊（含群体 query/sweep）都在牌池',
-    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep'].every(t => types.includes(t)));
+  check('V1 锦囊（含群体 query/sweep 与新增三类）都在牌池',
+    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain'].every(t => types.includes(t)));
   check('V1 锦囊权重已提高（≥0.35）',
-    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep']
+    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain']
       .reduce((a, k) => a + cfg.DECK[k], 0) >= 0.35);
   check('V1 TEXT.cards 与牌池同键', types.every(t => typeof cfg.TEXT.cards?.[t]?.name === 'string')
-    && Object.keys(cfg.TEXT.cards).length === 15, Object.keys(cfg.TEXT.cards).join(','));
+    && Object.keys(cfg.TEXT.cards).length === 20, Object.keys(cfg.TEXT.cards).join(','));
   check('V1 诸葛连弩落在配备槽（追加需求不限次）',
     cfg.TEXT.equips.crossbow.name === '诸葛连弩'
     && cfg.TEXT.equips.crossbow.note === '进入配备槽，本顺位追加需求不限次数，持续生效');
@@ -313,7 +313,8 @@ const T = CFG.TEXT;
 // ---------- 三、需求探讨：三轮上限与双方出牌消耗 ----------
 {
   let ok = false, detail = '未构造';
-  for (let t = 0; t < 70 && !ok; t++) {
+  // 牌池扩到 20 类后 push 权重下调，凑「双方各两张追加需求」概率降低，放宽重试预算
+  for (let t = 0; t < 500 && !ok; t++) {
     const room = await makeRoom(['甲', '乙']);
     const A = room.players[0], B = room.players[1];
     if (!await driveFor(room, 0, { duel: 1, push: 2 })) continue;

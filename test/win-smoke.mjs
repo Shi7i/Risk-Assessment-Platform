@@ -50,15 +50,17 @@ while (s.phase === 'playing' && steps++ < 240) {
   const sp = await state(p);
   const target = s.seats.find(x => x.id !== cur.id && x.alive);
   // 有额度就出牌（顺带腾手牌，否则永远摸不到新牌）；兜底与复核驳回不能主动打出，候选里排除
-  // 追加需求每顺位限一次，本顺位用过就从候选排除，避免连发 409 空转
+  // 三类「杀」共用每顺位一次，本顺位用过就从候选排除，避免连发 409 空转
+  const PUSH = ['push', 'fire_push', 'thunder_push'];
+  const NEED_TARGET = [...PUSH, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'];
   const cand = sp.you.hand.filter(c =>
-    c.type !== 'shield' && c.type !== 'rebut' && !(c.type === 'push' && sp.you.pushUsed));
+    c.type !== 'shield' && c.type !== 'rebut' && !(PUSH.includes(c.type) && sp.you.pushUsed));
   const card = sp.playsLeft > 0
-    ? (cand.find(c => c.type === 'push') || cand.find(c => c.type === 'heal') || cand[0])
+    ? (cand.find(c => PUSH.includes(c.type)) || cand.find(c => c.type === 'heal') || cand[0])
     : null;
   if (card) {
     const body = { type: 'play', cardId: card.id };
-    if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type) && target) body.targetId = target.id;
+    if (NEED_TARGET.includes(card.type) && target) body.targetId = target.id;
     await act(p, body);
   } else {
     // 额度归零已由服务端自动推进；仅当顺位仍归属当前协作者时才补发收尾，

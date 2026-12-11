@@ -93,15 +93,17 @@ async function playToOver(s, A, B, batch) {
     const p = curId === A.playerId ? A : B;
     const sp = (await state(s, p, batch)).json.state;
     const target = snap.seats.find(x => x.id !== curId && x.alive);
-    // 兜底与复核驳回只能在窗口里响应，主动出牌一律排除；追加需求每顺位限一次
+    // 兜底与复核驳回只能在窗口里响应，主动出牌一律排除；三类「杀」共用每顺位一次
+    const PUSH = ['push', 'fire_push', 'thunder_push'];
+    const NEED_TARGET = [...PUSH, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'];
     const cand = sp.you.hand.filter(c =>
-      c.type !== 'shield' && c.type !== 'rebut' && !(c.type === 'push' && sp.you.pushUsed));
+      c.type !== 'shield' && c.type !== 'rebut' && !(PUSH.includes(c.type) && sp.you.pushUsed));
     const card = sp.playsLeft > 0
-      ? (cand.find(c => c.type === 'push') || cand.find(c => c.type === 'heal') || cand[0])
+      ? (cand.find(c => PUSH.includes(c.type)) || cand.find(c => c.type === 'heal') || cand[0])
       : null;
     if (card) {
       const body = { type: 'play', cardId: card.id };
-      if (['push', 'steal', 'duel', 'teardown', 'expose', 'incident'].includes(card.type) && target) body.targetId = target.id;
+      if (NEED_TARGET.includes(card.type) && target) body.targetId = target.id;
       await act(s, p, batch, body);
     } else {
       const fresh = (await state(s, A, batch)).json.state;
@@ -412,7 +414,7 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   check('L5 停留说明文字未落位', !Object.prototype.hasOwnProperty.call(cfg.TEXT, 'overHint') &&
     !app.includes('overHint'));
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
-  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 186, `规则块=${blocks}`);
+  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 202, `规则块=${blocks}`);
 }
 
 S.child.kill();

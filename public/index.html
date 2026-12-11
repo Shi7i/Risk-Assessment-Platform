@@ -8,9 +8,10 @@
 <script>
 // 首帧就定好外观，避免深色用户刷新时闪一下白底；与 app.js 共用 lc-theme-v1
 (function () {
+  var names = ['light', 'dark', 'graphite', 'paper', 'celadon', 'amber', 'bamboo', 'pine', 'mint'];
   try {
     var t = localStorage.getItem('lc-theme-v1');
-    if (!t) t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    if (names.indexOf(t) < 0) t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
     document.documentElement.dataset.theme = t;
   } catch (e) { document.documentElement.dataset.theme = 'light'; }
 })();
@@ -36,6 +37,13 @@
   <symbol id="i-incident" viewBox="0 0 24 24"><path d="M12 3l10 16H2L12 3z"/><path d="M12 9v5M12 17h.01"/></symbol>
   <symbol id="i-query" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5"/><path d="M12 2v2M4 5l1.5 1.5M20 5l-1.5 1.5"/></symbol>
   <symbol id="i-sweep" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/></symbol>
+  <symbol id="i-fire_push" viewBox="0 0 24 24"><path d="M4 12h13"/><path d="M13 7l5 5-5 5"/><path d="M17 3c2 3 2 5 0 7-1-2-2-2-2-2 0 3 1 4 1 4"/></symbol>
+  <symbol id="i-thunder_push" viewBox="0 0 24 24"><path d="M4 12h9"/><path d="M16 3l-4 7h4l-3 11 7-12h-4l3-6z"/></symbol>
+  <symbol id="i-suspend" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 8v8M15 8v8"/></symbol>
+  <symbol id="i-harvest" viewBox="0 0 24 24"><path d="M12 3v6M6 6l3 3M18 6l-3 3"/><path d="M4 20c0-5 3.5-8 8-8s8 3 8 8"/><path d="M4 20h16"/></symbol>
+  <symbol id="i-chain" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 1 0-6l2-2a4 4 0 0 1 6 6l-1 1"/><path d="M14 10a4 4 0 0 1 0 6l-2 2a4 4 0 0 1-6-6l1-1"/></symbol>
+  <symbol id="i-pierce" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M12 6v12M8 12h8"/></symbol>
+  <symbol id="i-twin" viewBox="0 0 24 24"><path d="M4 12h13"/><path d="M13 7l5 5-5 5"/><path d="M4 17h9"/><path d="M9 14l3 3-3 3"/></symbol>
   <symbol id="i-extra_slot" viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12"/><path d="M10 12h4M12 10v4"/></symbol>
   <symbol id="i-guard" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M12 8v7M9 12h6"/></symbol>
   <symbol id="i-recycle" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11l2 2 3-4"/></symbol>
@@ -104,11 +112,6 @@
 
           <div class="cards" id="cards"></div>
 
-          <div class="block">
-            <h2>协作者 <span>在队列中的工位</span></h2>
-            <div id="players" class="players"></div>
-          </div>
-
           <div id="pending" class="block response-band" hidden>
             <h2><b id="pending-title">追加需求待响应</b> <span id="pending-count"></span></h2>
             <div class="play-row">
@@ -117,7 +120,7 @@
               <button id="btn-shield-skip" class="btn" hidden>放弃本次</button>
             </div>
           </div>
-          <div class="block">
+          <div class="block board-main">
             <h2>待处置卡 <span id="plays-meta">本顺位额度 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
             <div class="play-row" id="discard-row" hidden>
               <span class="hint" id="discard-hint">本顺位结束前需弃置 — 张</span>
@@ -130,10 +133,16 @@
               <label class="field">处置对象 <select id="target-select"></select></label>
               <label class="field" id="scope-field" hidden>处置范围 <select id="scope-select"><option value="any">随机</option><option value="hand">待处置卡</option><option value="equip">在册配备</option></select></label>
               <label class="field" id="equip-pick-field" hidden>指定配备 <select id="equip-pick-select"></select></label>
+              <button id="btn-merge" class="btn" hidden>合并呈报</button>
               <button id="btn-play" class="btn primary" disabled>提交处置</button>
               <button id="btn-end" class="btn" hidden>结束当前顺位</button>
               <span class="hint" id="play-hint">先选一张待处置卡</span>
             </div>
+          </div>
+
+          <div class="block board-side">
+            <h2>协作者 <span>在队列中的工位</span></h2>
+            <div id="players" class="players"></div>
           </div>
         </div>
 
