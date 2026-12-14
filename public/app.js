@@ -19,7 +19,7 @@ const CARD = {
   thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
   suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的摸牌与处置' },
   harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条（受上限约束）' },
-  chain: { name: '关联追责', desc: '指定对象与你建立关联；任一方受属性扣减时同等传导给对方，传导后解除' }
+  chain: { name: '关联追责', desc: '指定场上两名角色建立关联（可选本人）；任一方受重点督办或加急审计的属性扣减时同等传导给另一名，传导后这一对关联解除' }
 };
 const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain'];
 // 三类「杀」共用每顺位 1 次额度，前端据此做置灰与提示（与服务端 PUSH_TYPES 对齐）
@@ -522,6 +522,11 @@ function render(s) {
 
   const alive = s.seats.filter(p => p.alive && p.id !== s.you?.id);
   $('target-select').innerHTML = alive.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('') || '<option value="">无可处置对象</option>';
+  // 关联追责的第二名可以是被处置对象本人，所以候选名单含自己
+  const aliveAll = s.seats.filter(p => p.alive);
+  const keepChain2 = $('chain2-select').value;
+  $('chain2-select').innerHTML = aliveAll.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('') || '<option value="">无可处置对象</option>';
+  if (aliveAll.some(p => p.id === keepChain2)) $('chain2-select').value = keepChain2;
   $('hand-meta').textContent = '剩余缓冲 ' + (mySeat?.hp ?? '—');
   // 只有自己的顺位才有可用额度（服务端由此避免泄露他人额度），别处显示占位
   $('plays-meta').textContent = '本顺位额度 '
@@ -606,7 +611,12 @@ function refreshSelection() {
   const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending;
   const needTarget = !!card && TARGET_TYPES.includes(card.type);
   const scoped = !!card && (card.type === 'steal' || card.type === 'teardown');
+  // 关联追责要两名互不相同的角色，本人可以是其中之一
+  const isChain = !!card && card.type === 'chain';
   $('scope-field').hidden = !scoped;
+  $('chain2-field').hidden = !isChain;
+  const chainReady = !isChain || (!!$('target-select').value
+    && !!$('chain2-select').value && $('chain2-select').value !== $('target-select').value);
   // 选「在册配备」时才列对方的具体配备；对方没配备时该选项禁用，避免提交后吃 409
   const target = s?.seats.find(p => p.id === $('target-select').value);
   const targetEquip = target?.equip || [];
@@ -626,7 +636,8 @@ function refreshSelection() {
   const passive = !!card && card.type === 'rebut';
   const pushUsed = !!card && PUSH_TYPES.includes(card.type) && !!s?.you?.pushUsed && !s?.pushUnlimited;
   const wineUsed = !!card && card.type === 'wine' && !!s?.you?.wineUsed;
-  $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed && (!needTarget || $('target-select').value));
+  $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed
+    && (!needTarget || ($('target-select').value && chainReady)));
   // 合并呈报：在册「合并呈报」时，选一张非响应卡即可把它与另一张自动搭配成一次追加需求。
   // 只在杀额度未用、已选对象、且手里还有第二张可搭配卡时出现，避免提交后吃 409。
   const canMerge = !!card && !PUSH_TYPES.includes(card.type) && card.type !== 'shield'
@@ -643,7 +654,8 @@ function refreshSelection() {
       wineUsed ? '本顺位已用过加急交办，下个顺位再用' :
       card.type === 'equip' ? UI_TEXT.equipTerm :
         passive ? '这张只能在锦囊结算前响应' :
-          needTarget ? (scoped ? '指定处置对象与处置范围' : '指定处置对象') :
+          isChain ? '两名对象须不同，任一方受属性扣减时同等传导给另一名' :
+            needTarget ? (scoped ? '指定处置对象与处置范围' : '指定处置对象') :
             (CARD[card.type]?.desc || '提交后即时生效');
   // 下一步引导：按优先级择一，全部派生自服务端帧与本机选择，不让位给本地判定
   const guide = $('guide-line');
@@ -863,6 +875,7 @@ $('btn-discard').onclick = async () => {
   if (ok) discardSel = [];
 };
 $('target-select').onchange = refreshSelection;
+if ($('chain2-select')) $('chain2-select').onchange = refreshSelection;
 $('scope-select').onchange = refreshSelection;
 $('equip-pick-select').onchange = refreshSelection;
 $('btn-play').onclick = async () => {
@@ -870,6 +883,7 @@ $('btn-play').onclick = async () => {
   if (!card) return;
   const body = { type: 'play', cardId: card.id };
   if (TARGET_TYPES.includes(card.type)) body.targetId = $('target-select').value;
+  if (card.type === 'chain') body.chainWith = $('chain2-select').value;
   if (card.type === 'steal' || card.type === 'teardown') {
     body.stealFrom = $('scope-select').value;
     if (body.stealFrom === 'equip' && $('equip-pick-select').value) body.equipKey = $('equip-pick-select').value;

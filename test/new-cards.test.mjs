@@ -110,8 +110,10 @@ async function driveFor(room, idx, need, maxSteps = 240) {
     const spare = hand.find(c => !keep.has(c.type));
     if (spare) {
       const body = { type: 'play', cardId: spare.id };
-      if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(spare.type))
+      if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(spare.type)) {
         body.targetId = room.players.find(q => q.playerId !== p.playerId)?.playerId;
+        if (spare.type === 'chain') body.chainWith = p.playerId;   // 关联追责的另一名取自己
+      }
       await act(p, room.batch, body);
     } else await act(p, room.batch, { type: 'end_turn' });
   }
@@ -135,8 +137,10 @@ async function ensureEquip(room, idx, key, maxSteps = 400) {
     const spare = myHand(s).find(c => c.type !== 'equip' && c.type !== 'shield' && c.type !== 'rebut');
     if (spare) {
       const body = { type: 'play', cardId: spare.id };
-      if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(spare.type))
+      if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(spare.type)) {
         body.targetId = room.players.find(q => q.playerId !== p.playerId)?.playerId;
+        if (spare.type === 'chain') body.chainWith = p.playerId;   // 关联追责的另一名取自己
+      }
       await act(p, room.batch, body);
     } else await act(p, room.batch, { type: 'end_turn' });
   }
@@ -199,8 +203,16 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     const s = await state(A, room.batch);
     if (s.seats[s.turnIndex]?.id !== A.playerId) continue;
     const ch = myHand(s).find(c => c.type === 'chain');
-    const rc = await act(A, room.batch, { type: 'play', cardId: ch.id, targetId: B.playerId });
-    if (rc.status !== 200) continue;
+    // 只给一名对象应被拒：关联追责要场上两名互不相同的角色，发起方不再自动入环
+    const rOne = await act(A, room.batch, { type: 'play', cardId: ch.id, targetId: B.playerId });
+    const oneRejected = rOne.status === 409 && rOne.json.error === 'BAD_TARGET';
+    const rSame = await act(A, room.batch, { type: 'play', cardId: ch.id, targetId: B.playerId, chainWith: B.playerId });
+    const sameRejected = rSame.status === 409 && rSame.json.error === 'BAD_TARGET';
+    // 被拒的两次不能有任何副作用：牌仍在手（第三次才真正打出）
+    const sKeep = await state(A, room.batch);
+    if (!myHand(sKeep).some(c => c.id === ch.id)) continue;
+    const rc = await act(A, room.batch, { type: 'play', cardId: ch.id, targetId: B.playerId, chainWith: A.playerId });
+    if (!oneRejected || !sameRejected || rc.status !== 200) continue;
     let s1 = await state(A, room.batch);
     if (s1.pending) { await settleAny(room, s1); s1 = await state(A, room.batch); }
     if (s1.phase !== 'playing' || s1.seats[s1.turnIndex]?.id !== A.playerId) continue;
@@ -216,7 +228,7 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     const dropB = hpB0 - seatOf(s2, B).hp, dropA = hpA0 - seatOf(s2, A).hp;
     const cleared = !seatOf(s2, A).chainedWith && !seatOf(s2, B).chainedWith;
     ok = dropB === 1 && dropA === 1 && cleared;
-    detail = `关联后属性杀：目标 -${dropB} / 传导发起方 -${dropA} / 关联解除=${cleared}`;
+    detail = `关联后属性杀：目标 -${dropB} / 传导另一名 -${dropA} / 关联解除=${cleared} / 缺第二名被拒=${oneRejected} / 同人被拒=${sameRejected}`;
   }
   check('N2 关联追责：属性扣减同等传导且传导后解除', ok, detail);
 }

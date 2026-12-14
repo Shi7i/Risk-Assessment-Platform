@@ -61,6 +61,8 @@ while (s.phase === 'playing' && steps++ < 240) {
   if (card) {
     const body = { type: 'play', cardId: card.id };
     if (NEED_TARGET.includes(card.type) && target) body.targetId = target.id;
+    // 关联追责要两名互不相同的角色：另一名取自己（两人场里只有这一种连法）
+    if (card.type === 'chain' && target) body.chainWith = p.playerId;
     await act(p, body);
   } else {
     // 额度归零已由服务端自动推进；仅当顺位仍归属当前协作者时才补发收尾，

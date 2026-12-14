@@ -82,14 +82,18 @@ function crossbowOn(p) {
 // 所有涉及「这是不是杀 / 额度是否已用」的判断都走这里，避免新牌型漏判。
 const isPush = t => PUSH_TYPES.has(t);
 const pushSpent = p => !!(p?.turnFlags?.pushUsed);
-// 关联追责：在册时两座互为关联。clearChains 在传导后一次性解除全场关联，
-// 原版规则即「属性伤害传导后武将牌均重置」，不做半解除留下脏状态。
+// 关联追责：在册时两座互为关联。一名角色同时只在一环里，改连与传导后都要成对解除，
+// 不留半截脏状态（原型即「属性伤害传导后处于连环的角色重置」）。
 function linkPair(room, a, b) {
+  breakChain(room, a);
+  breakChain(room, b);
   a.chainedWith = b.id;
   b.chainedWith = a.id;
 }
-function clearChains(room) {
-  for (const p of room.players.values()) p.chainedWith = null;
+function breakChain(room, p) {
+  const prev = p?.chainedWith ? room.players.get(p.chainedWith) : null;
+  if (prev && prev.chainedWith === p.id) prev.chainedWith = null;
+  if (p) p.chainedWith = null;
 }
 // 无懈可击「一份一窗」该问谁（唯一判据，开窗与响应共用，前端只读服务端算好的 canRebut）：
 //   · 存活且手里有复核驳回
@@ -888,9 +892,11 @@ function resolveCard(room, p, info) {
     startGroupBuff(room, p, t);
     return;
   } else if (t === 'chain') {
-    if (target) {
-      linkPair(room, p, target);
-      log(room, `${p.name} 与 ${target.name} 建立关联追责，任一方受属性扣减时同等传导`, p.id);
+    // 被连的是选定的两名角色，发起方不自动入环（本人可被选中）
+    const other = info.chainWith ? room.players.get(info.chainWith) : null;
+    if (target && other && other.alive && other.id !== target.id) {
+      linkPair(room, target, other);
+      log(room, `${target.name} 与 ${other.name} 建立关联追责，任一方受属性扣减时同等传导`, p.id);
     }
   } else if (t === 'query' || t === 'sweep') {
     // 群体锦囊：不在这里一次算完，改为按座位顺序逐个开窗，由本人决定是否出牌抵扣
@@ -1012,7 +1018,7 @@ function resolvePush(room, pd, use, reason) {
     log(room, `${target.name} 依职能「${dutyName('admin')}」补查阅一条`, target.id);
   }
 
-  // 7.5 关联传导：仅火 / 雷属性的追加需求触发，同等扣减给关联者，传导后全场关联解除。
+  // 7.5 关联传导：仅火 / 雷属性的追加需求触发，同等扣减给关联者，传导后解除这一对的关联。
   // 传导伤害固定为本次主目标实际扣减 dmg，不再递归传导（原版传导后即重置，且只传一层）。
   const element = ELEMENT_PUSH[pd.cardType];
   const linkedId = element ? target.chainedWith : null;
@@ -1034,7 +1040,8 @@ function resolvePush(room, pd, use, reason) {
         log(room, T.exitNotice.replace(/\{name\}/g, linked.name), linked.id);
       }
     }
-    clearChains(room);   // 传导结束，关联即解除
+    breakChain(room, target);
+    breakChain(room, linked);   // 传导结束只重置参与传导的这一对，场上其余关联不受牵连
   }
 
   // 8 出局判定
@@ -1315,6 +1322,7 @@ function applyIntent(room, p, intent) {
     // 需要指定对象的条目；临时调用在未选对象时由服务端随机挑一个可调用者兜底
     const needTarget = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(card.type);
     let target = null;
+    let chainWith = null;
     if (needTarget) {
       target = room.players.get(intent.targetId);
       if ((!target || !target.alive || target.id === p.id) && card.type === 'steal') {
@@ -1322,7 +1330,15 @@ function applyIntent(room, p, intent) {
         const withStuff = cands.filter(q => q.hand.length || (q.equip || []).length);
         target = pick(withStuff.length ? withStuff : cands);
       }
-      if (!target || !target.alive || target.id === p.id) return { status: 409, error: 'BAD_TARGET' };
+      // 关联追责选的是场上两名角色，本人可以是其中之一；其余条目仍须指定他人
+      if (!target || !target.alive || (card.type !== 'chain' && target.id === p.id)) {
+        return { status: 409, error: 'BAD_TARGET' };
+      }
+      if (card.type === 'chain') {
+        const second = room.players.get(intent.chainWith);
+        if (!second || !second.alive || second.id === target.id) return { status: 409, error: 'BAD_TARGET' };
+        chainWith = second.id;
+      }
       if (card.type === 'steal' || card.type === 'teardown') {
         // 只有玩家明确指定范围时才拒绝；默认「随机」遇到空手对象会回退为补查阅，不卡住顺位
         const from = ['any', 'hand', 'equip'].includes(intent.stealFrom) ? intent.stealFrom : 'any';
@@ -1360,7 +1376,8 @@ function applyIntent(room, p, intent) {
       cardType: card.type, targetId: target?.id || null,
       stealFrom: intent.stealFrom,
       // 配备牌自身带的子类 key 与「指定调用/撤回哪件配备」是两回事，后者只在 steal/teardown 用
-      equipKey: (card.type === 'steal' || card.type === 'teardown') ? intent.equipKey : card.equip
+      equipKey: (card.type === 'steal' || card.type === 'teardown') ? intent.equipKey : card.equip,
+      chainWith
     };
 
     // 单体锦囊生效前：有「该表态的人」持复核驳回才开窗；驳回可连锁，按层数奇偶裁定
@@ -1368,7 +1385,7 @@ function applyIntent(room, p, intent) {
       const pd = {
         kind: 'rebut', scope: 'card', attackerId: p.id, targetId: info.targetId,
         affects: info.targetId || p.id, cardType: card.type, dmg: 0,
-        stealFrom: info.stealFrom, equipKey: info.equipKey, rebutStack: 0
+        stealFrom: info.stealFrom, equipKey: info.equipKey, chainWith: info.chainWith, rebutStack: 0
       };
       const parties = rebutParties(room, pd);
       if (parties.length) {
@@ -1484,7 +1501,15 @@ function scheduleBot(room, p) {
         let acted = false;
         for (const c of cands) {
           const body = { type: 'play', cardId: c.id };
-          if ([...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(c.type)) {
+          if (c.type === 'chain') {
+            // 关联追责要两名互不相同的角色，本人可以是其中之一（两人场里只能连「自己 + 对方」）
+            const pool = [p, ...targets];
+            if (pool.length >= 2) {
+              const a = pick(pool);
+              body.targetId = a.id;
+              body.chainWith = pick(pool.filter(q => q.id !== a.id)).id;
+            }
+          } else if ([...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend'].includes(c.type)) {
             // 目标在所有存活者里等概率随机，不偏向真人也不偏向人机
             const t = targets.length ? pick(targets) : null;
             if (t) body.targetId = t.id;

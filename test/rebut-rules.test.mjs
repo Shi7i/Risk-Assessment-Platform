@@ -88,7 +88,7 @@ check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length ==
     !/不支持连锁/.test(rules) && !/整张作废/.test(rules));
 }
 
-// ---------- R5 一份一窗的自解释性：下发字段与弹窗文案 ----------
+// ---------- R5 一份一窗的可见性与关联追责两名对象 ----------
 {
   const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
@@ -108,6 +108,15 @@ check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length ==
     && /rebutChainRestored: '\{by\} 无懈掉了上一张驳回/.test(app)
     && /pd\.stack % 2 \? UI_TEXT\.response\.rebutChainNegated : UI_TEXT\.response\.rebutChainRestored/.test(app)
     && !/\{turn\}/.test(app));
+  check('R5 关联追责需两名互不相同的角色（服务端校验 chainWith）',
+    /if \(card\.type === 'chain'\) \{[\s\S]{0,200}second\.id === target\.id[\s\S]{0,60}BAD_TARGET/.test(src)
+    && /linkPair\(room, target, other\)/.test(src) && !/linkPair\(room, p, target\)/.test(src));
+  check('R5 前端出牌带 chainWith 且两名不同才可提交',
+    /body\.chainWith = \$\('chain2-select'\)\.value/.test(app)
+    && /\$\('chain2-select'\)\.value !== \$\('target-select'\)\.value/.test(app)
+    && /id="chain2-select"/.test(html));
+  check('R5 传导后只解除本对（不再全场清空关联）',
+    /breakChain\(room, target\);\s*breakChain\(room, linked\)/.test(src) && !/clearChains\(/.test(src));
   check('R5 人机在驳回窗里不抢真人表态机会',
     /if \(!use && parties\.some\(q => !q\.bot\)\) return;/.test(src));
 }

@@ -104,6 +104,8 @@ async function playToOver(s, A, B, batch) {
     if (card) {
       const body = { type: 'play', cardId: card.id };
       if (NEED_TARGET.includes(card.type) && target) body.targetId = target.id;
+      // 关联追责要两名互不相同的角色：另一名取自己（两人场里只有这一种连法）
+      if (card.type === 'chain' && target) body.chainWith = p.playerId;
       await act(s, p, batch, body);
     } else {
       const fresh = (await state(s, A, batch)).json.state;

@@ -131,6 +131,7 @@ async function driveFor(room, idx, needs, maxSteps = 260) {
       const body = { type: 'play', cardId: spare.id };
       if (['duel', 'teardown', 'expose', 'incident', 'steal', 'push', 'fire_push', 'thunder_push', 'suspend', 'chain'].includes(spare.type)) {
         body.targetId = room.players.find(q => q.playerId !== p.playerId)?.playerId;
+        if (spare.type === 'chain') body.chainWith = p.playerId;   // 关联追责的另一名取自己
       }
       await act(p, room.batch, body);
     } else await act(p, room.batch, { type: 'end_turn' });

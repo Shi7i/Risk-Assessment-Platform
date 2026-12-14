@@ -138,6 +138,7 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
   if (card) {
     const body = { type: 'play', cardId: card.id };
     if (['push', 'fire_push', 'thunder_push', 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(card.type)) body.targetId = c.playerId;
+    if (card.type === 'chain') body.chainWith = a.playerId;   // 关联追责的另一名取自己
     const r = await act(a, b, body);
     const s1 = await state(a, b);
     check('T3b 额度 > 0 时不会自动推进',
