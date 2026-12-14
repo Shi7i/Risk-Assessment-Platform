@@ -23,7 +23,7 @@ const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 
 // ---------- R0 配置不变量：驳回仍是锦囊，文案键数不变 ----------
 check('R0 驳回牌仍在牌池', Object.prototype.hasOwnProperty.call(cfg.DECK, 'rebut'));
-check('R0 TEXT.response 仍为 25 键', Object.keys(cfg.TEXT.response).length === 25,
+check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length === 28,
   `keys=${Object.keys(cfg.TEXT.response).length}`);
 
 // ---------- R1 连锁：集合、层数奇偶、重开窗、发起方排除 ----------
@@ -39,8 +39,16 @@ check('R0 TEXT.response 仍为 25 键', Object.keys(cfg.TEXT.response).length ==
     /const negated = stack % 2 === 1/.test(src) && /rebutStack: 0/.test(src));
   check('R1 驳回后重开窗续链（rebutStack 递增）',
     /pd\.rebutStack = next/.test(src) && /more\.length\)/.test(src));
-  check('R1 连锁池排除发起方（发起方不能抵消自己的锦囊）',
-    /q\.id !== actor\.id && q\.id !== pd\.attackerId/.test(src));
+  check('R1 人群判据单一来源：受益者本人与上一层出过驳回的人都不可应，发起方自第二层起可反无懈',
+    /function rebutParties\(room, pd\)/.test(src)
+    && /q\.id !== beneficiary && q\.id !== pd\.lastActor/.test(src)
+    && /const beneficiary = !stack && GROUP_BUFF\.has\(pd\.cardType\)/.test(src)
+    && /\(stack > 0 \|\| q\.id !== pd\.attackerId\)/.test(src));
+  check('R1 响应入口按同一人群判据拒绝无关玩家（堵掉发起方自驳自家锦囊）',
+    /if \(!rebutParties\(room, pd\)\.some\(q => q\.id === p\.id\)\) return \{ status: 403, error: 'NOT_HOLDER' \}/.test(src));
+  check('R1 开窗 / 响应 / 下发 / 人机四处不再各写一份持驳回过滤',
+    (src.match(/rebutParties\(room, pd\)/g) || []).length >= 6
+    && !/x\.id !== attacker\.id && x\.hand\.some\(c => c\.type === 'rebut'\)/.test(src));
 }
 
 // ---------- R2 一人一份：群体与增益各自的 scope 分派 ----------
@@ -78,6 +86,30 @@ check('R0 TEXT.response 仍为 25 键', Object.keys(cfg.TEXT.response).length ==
     /连锁/.test(rules) && /一人一份/.test(rules) && /判定时/.test(rules));
   check('R4 文档已清除旧口径（不支持连锁 / 整张作废）',
     !/不支持连锁/.test(rules) && !/整张作废/.test(rules));
+}
+
+// ---------- R5 一份一窗的自解释性：下发字段与弹窗文案 ----------
+{
+  const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  check('R5 pending 下发 scope / affects / stack / canRebut，前端不复制判据',
+    /scope: room\.pending\.scope/.test(src) && /affects: room\.pending\.affects/.test(src)
+    && /stack: room\.pending\.kind === 'rebut'/.test(src) && /canRebut: room\.pending\.kind === 'rebut'/.test(src));
+  check('R5 四个开窗点都带 affects（这份作用在谁身上）',
+    (src.match(/affects: /g) || []).length >= 4);
+  check('R5 等待句同样带牌名与作用对象', /rebutWait[\s\S]{0,40}这一份待复核/.test(app) && /\{c\}[\s\S]{0,40}\{t\}/.test(app));
+  check('R5 pending 另下发 byId（上一张复核驳回是谁打的）',
+    /byId: room\.pending\.kind === 'rebut'/.test(src));
+  check('R5 驳回问句带牌名与作用对象',
+    /rebutAsk: '\{a\} 的「\{c\}」这一份将对 \{t\} 生效/.test(app)
+    && /c: pendCardName/.test(app) && /t: pAffects\?\.name/.test(app));
+  check('R5 连锁问句改为动作导向：点名上一张是谁、说清当前是抵消还是恢复，不再只报层数',
+    /rebutChainNegated: '\{by\} 已用复核驳回抵消 \{t\} 的这份「\{c\}」/.test(app)
+    && /rebutChainRestored: '\{by\} 无懈掉了上一张驳回/.test(app)
+    && /pd\.stack % 2 \? UI_TEXT\.response\.rebutChainNegated : UI_TEXT\.response\.rebutChainRestored/.test(app)
+    && !/\{turn\}/.test(app));
+  check('R5 人机在驳回窗里不抢真人表态机会',
+    /if \(!use && parties\.some\(q => !q\.bot\)\) return;/.test(src));
 }
 
 // ---------- 服务健康：确保改动后的 server.js 能正常启动 ----------

@@ -862,11 +862,11 @@ async function pushWithWine(room, A, B, needArmor) {
 
   const keys = ['title', 'seconds', 'prompt', 'guardHint', 'waiting', 'watching',
     'use', 'skip', 'usedLog', 'skippedLog', 'timeoutLog', 'voidLog',
-    'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutUse', 'rebutPass',
+    'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutChainNegated', 'rebutChainRestored', 'rebutUse', 'rebutPass', 'rebutWait',
     'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching'];
-  check('T TEXT.response 25 个键齐全且无第 26 键',
+  check('T TEXT.response 28 个键齐全且无第 29 键',
     keys.every(k => typeof cfg.TEXT.response?.[k] === 'string')
-    && Object.keys(cfg.TEXT.response).length === 25,
+    && Object.keys(cfg.TEXT.response).length === 28,
     Object.keys(cfg.TEXT.response).join(','));
   check('T 占位符各司其职（seconds={s} / prompt={a}{dmg} / waiting={t} / watching={a}{t}）',
     cfg.TEXT.response.seconds.includes('{s}')
@@ -934,9 +934,9 @@ async function pushWithWine(room, A, B, needArmor) {
   check('T 状态卡 note 为兜底张数', app.includes("'兜底 ' + nShield + ' 张'") && app.includes("'无兜底'"));
   check('T 右栏只有「在队列中 / 已退出」两值', app.includes("p.alive ? '在队列中' : '已退出'"));
   // 四条实测 bug 的防回归断言
-  check('T rebut 按钮不给发起方（canAnswer 带 !isAttacker）',
-    /kind === 'rebut' && iHoldRebuttal && !isAttacker/.test(app)
-    && /iHoldRebuttal && !isAttacker[\s\S]{0,80}rebutAsk/.test(app));
+  check('T rebut 按钮只给服务端算出的可响应者（canAnswer 读 pd.canRebut，不本地推断）',
+    /kind === 'rebut' \? !!pd\.canRebut/.test(app)
+    && /pd\.canRebut[\s\S]{0,120}rebutAsk/.test(app) && !/iHoldRebuttal/.test(app));
   check('T duel 按 round 只给当前应战方按钮',
     /pd\?\.round % 2 === 1 \? pd\?\.targetId : pd\?\.attackerId/.test(app)
     && /kind === 'duel' \? isDuelResponder/.test(app)

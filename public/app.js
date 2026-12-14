@@ -64,10 +64,12 @@ const UI_TEXT = {
     duelAsk: '轮到你应战，出追加需求或认输',
     duelCard: '打出追加需求',
     duelYield: '认输，缓冲 -1',
-    rebutAsk: '有锦囊待结算，是否驳回',
+    rebutAsk: '{a} 的「{c}」这一份将对 {t} 生效，是否驳回',
+    rebutChainNegated: '{by} 已用复核驳回抵消 {t} 的这份「{c}」· 你再打一张可让它恢复生效',
+    rebutChainRestored: '{by} 无懈掉了上一张驳回，{t} 的这份「{c}」已恢复生效 · 你可再驳回',
     rebutUse: '复核驳回',
     rebutPass: '不作处理',
-    rebutWait: '有锦囊待结算，等待回复',
+    rebutWait: '{a} 的「{c}」这一份待复核（将作用于 {t}），等待回复',
     massTitle: '群体核查待响应',
     massAsk: '{a} 发起的「{c}」轮到你：提交一张「{need}」可规避本次缓冲 -1，也可以选择不出',
     massAskNone: '{a} 发起的「{c}」轮到你：手里没有「{need}」，只能选择不出，缓冲 -1',
@@ -362,12 +364,13 @@ function render(s) {
   const isDuelResponder = kind === 'duel' && s.you?.id === duelResponder;
   const myHandCards = s.you?.hand || [];
   const iHoldPush = myHandCards.some(c => c.type === 'push');
-  const iHoldRebuttal = myHandCards.some(c => c.type === 'rebut');
   // 群体核查：集中质询要追加需求、全域排查要风险兜底；手里有没有这张牌决定「提交」可不可点
   const massNeed = pd?.cardType === 'sweep' ? 'shield' : 'push';
-  const massCardName = CARD[pd?.cardType]?.name || '';
+  const pendCardName = CARD[pd?.cardType]?.name || '';
   const massNeedName = CARD[massNeed]?.name || '';
   const iHoldMass = myHandCards.some(c => c.type === massNeed);
+  // 驳回窗：一份一窗，问句必须带上「哪张锦囊 / 作用在谁身上 / 连锁第几层」
+  const pAffects = pd ? s.seats.find(p => p.id === (pd.affects || pd.targetId)) : null;
   $('pending').hidden = !pd;
   $('pending-title').textContent = kind === 'duel' ? UI_TEXT.response.duelTitle
     : kind === 'rebut' ? UI_TEXT.response.rebutTitle
@@ -397,17 +400,25 @@ function render(s) {
           ? fill(UI_TEXT.response.waiting, { t: pTarget?.name || '—' })
           : fill(UI_TEXT.response.watching, { a: pAttacker?.name || '—', t: pTarget?.name || '—' });
     } else if (kind === 'rebut') {
-      // 发起方不看问句：服务端本就不让它驳回自己的锦囊
-      text = (iHoldRebuttal && !isAttacker)
-        ? fill(UI_TEXT.response.rebutAsk, {}) : UI_TEXT.response.rebutWait;
+      // 一份一窗：问句必须说清「哪张锦囊 / 作用在谁身上 / 上一张是谁压下去的」，
+      // 否则同一张牌连开几扇窗看起来就像在重复弹窗
+      const pBy = pd.byId ? s.seats.find(p => p.id === pd.byId) : null;
+      const portion = {
+        a: pAttacker?.name || '—', c: pendCardName,
+        t: pAffects?.name || pTarget?.name || '—', by: pBy?.name || '有人'
+      };
+      if (!pd.canRebut) text = fill(UI_TEXT.response.rebutWait, portion);
+      else if (!pd.stack) text = fill(UI_TEXT.response.rebutAsk, portion);
+      // 奇数层 = 这份当前被抵消，提示「打一张翻回来」；偶数层 = 已被人翻回生效，提示「可再驳回」
+      else text = fill(pd.stack % 2 ? UI_TEXT.response.rebutChainNegated : UI_TEXT.response.rebutChainRestored, portion);
     } else if (kind === 'mass') {
       // 群体核查：轮到谁，谁就看到问句；没有抵扣牌时只给「不出」一条路
       text = isTarget
         ? fill(iHoldMass ? UI_TEXT.response.massAsk : UI_TEXT.response.massAskNone,
-          { a: pAttacker?.name || '—', c: massCardName, need: massNeedName })
+          { a: pAttacker?.name || '—', c: pendCardName, need: massNeedName })
         : isAttacker
-          ? fill(UI_TEXT.response.massWaiting, { c: massCardName, t: pTarget?.name || '—' })
-          : fill(UI_TEXT.response.massWatching, { a: pAttacker?.name || '—', c: massCardName, t: pTarget?.name || '—' });
+          ? fill(UI_TEXT.response.massWaiting, { c: pendCardName, t: pTarget?.name || '—' })
+          : fill(UI_TEXT.response.massWatching, { a: pAttacker?.name || '—', c: pendCardName, t: pTarget?.name || '—' });
     } else if (isTarget) {
       // 二选一，判据只有服务端算好的 dmg：> 0 说这次扣几点，=== 0 说这次本来就能挡下
       text = pd.dmg > 0
@@ -423,11 +434,11 @@ function render(s) {
     $('pending-text').textContent = '';
   }
   // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；群体核查→被轮到的目标；
-  // 驳回→手上真有驳回且不是发起方的人（服务端也不让发起方驳回自己的锦囊）
+  // 驳回→服务端按人群判据算好的 canRebut（前端不再自己推断谁能驳回）
   const canAnswer = kind === 'shield' ? isTarget
     : kind === 'duel' ? isDuelResponder
       : kind === 'mass' ? isTarget
-        : (kind === 'rebut' && iHoldRebuttal && !isAttacker);
+        : kind === 'rebut' ? !!pd.canRebut : false;
   $('btn-shield-use').hidden = !canAnswer;
   $('btn-shield-skip').hidden = !canAnswer;
   // 手牌没有对应牌时主按钮不可点：服务端同样会拒，前端只做可达性提示

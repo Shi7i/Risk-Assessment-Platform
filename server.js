@@ -91,6 +91,21 @@ function linkPair(room, a, b) {
 function clearChains(room) {
   for (const p of room.players.values()) p.chainedWith = null;
 }
+// 无懈可击「一份一窗」该问谁（唯一判据，开窗与响应共用，前端只读服务端算好的 canRebut）：
+//   · 存活且手里有复核驳回
+//   · 不是这一份的受益者本人（没人该被问要不要抵消自己的好处）
+//   · 第一层不含发起方（不能无懈自家锦囊）；自第二层起放开，来源者可反无懈让锦囊落地
+//   · 上一层刚出过驳回的人本层不重复响应，避免同一人连翻奇偶
+function rebutParties(room, pd) {
+  const stack = pd.rebutStack || 0;
+  // 受益者本人只在第一层不进：那时问的是「要不要抵消自己的好处」，没有意义。
+  // 进入连锁后他反而是最想把这份救回来的人，不该被排除。
+  const beneficiary = !stack && GROUP_BUFF.has(pd.cardType) ? pd.targetId : null;
+  return [...room.players.values()].filter(q => q.alive
+    && q.id !== beneficiary && q.id !== pd.lastActor
+    && (stack > 0 || q.id !== pd.attackerId)
+    && q.hand.some(c => c.type === 'rebut'));
+}
 // 合并呈报：把两张待处置卡合成一次追加需求时用；挑第二张不能是第一张、也不能是响应专用牌
 function mergePartner(p, excludeId) {
   return (p?.hand || []).find(c => c.id !== excludeId && c.type !== 'shield' && c.type !== 'rebut') || null;
@@ -158,6 +173,15 @@ function publicState(room, viewerId) {
         attackerId: room.pending.attackerId,
         targetId: room.pending.targetId,
         cardType: room.pending.cardType,
+        // 一份一窗的场景：card / mass / group / delay；affects = 这一份作用在谁身上
+        scope: room.pending.scope,
+        affects: room.pending.affects,
+        // 连锁层数与「这一份可由我表态」都由服务端算，前端不复制规则、不自行推断
+        stack: room.pending.kind === 'rebut' ? (room.pending.rebutStack || 0) : undefined,
+        // 上一张复核驳回是谁打的：连锁问句要说清「谁把这份压下去的」，不能只报层数
+        byId: room.pending.kind === 'rebut' ? (room.pending.lastActor || null) : undefined,
+        canRebut: room.pending.kind === 'rebut'
+          ? rebutParties(room, room.pending).some(q => q.id === viewerId) : undefined,
         dmg: room.pending.dmg,
         endsAt: room.pending.endsAt,
         // 需求探讨当前轮由谁应战：奇数轮目标、偶数轮发起方。前端据此只给应战方显示动作按钮
@@ -364,16 +388,15 @@ function enterDelayStage(room, me) {
   const t = me.incident ? 'incident' : me.suspended ? 'suspend' : null;
   if (!t) { startPlayingTurn(room, me); return; }
   const fromId = t === 'incident' ? me.incidentFrom : me.suspendFrom;
-  const holders = [...room.players.values()]
-    .filter(q => q.alive && q.id !== fromId && q.hand.some(c => c.type === 'rebut'));
-  if (holders.length) {
-    const pd = {
-      kind: 'rebut', scope: 'delay', cardType: t,
-      attackerId: fromId || null, targetId: me.id, dmg: 0, rebutStack: 0
-    };
+  const pd = {
+    kind: 'rebut', scope: 'delay', cardType: t,
+    attackerId: fromId || null, targetId: me.id, affects: me.id, dmg: 0, rebutStack: 0
+  };
+  const parties = rebutParties(room, pd);
+  if (parties.length) {
     log(room, `${me.name} 的「${cardName({ type: t })}」进入判定，等待复核驳回`, me.id);
     openWindow(room, pd);
-    if (holders.some(h => h.bot)) scheduleBotResponse(room, pd);
+    if (parties.some(h => h.bot)) scheduleBotResponse(room, pd);
     return;
   }
   resolveOneDelay(room, me, t);
@@ -558,11 +581,12 @@ function resolveRebuttal(room, pd, resp, reason) {
       actor.hand.splice(i, 1);
       const next = stack + 1;
       log(room, `${actor.name} 打出复核驳回（第 ${next} 层），「${cardName({ type: pd.cardType })}」${next % 2 ? '本次未生效' : '恢复待结算'}`, actor.id);
-      // 连锁：除刚出牌者与发起方外，池中仍有人持驳回才继续开窗（发起方不能抵消自己的锦囊）
-      const more = [...room.players.values()]
-        .filter(q => q.alive && q.id !== actor.id && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
+      // 连锁：按同一人群判据继续开窗。自第二层起发起方也在场内（可反无懈让自家锦囊落地），
+      // 只排除刚出这张驳回的人，避免同一人连翻奇偶
+      pd.rebutStack = next;
+      pd.lastActor = actor.id;
+      const more = rebutParties(room, pd);
       if (more.length) {
-        pd.rebutStack = next;
         pd.endsAt = now() + G.responseWindowMs;
         openWindow(room, pd);
         if (more.some(h => h.bot)) scheduleBotResponse(room, pd);
@@ -641,15 +665,15 @@ function advanceGroupBuff(room, attacker, t, queue, ctx) {
   while (queue.length) {
     const q = room.players.get(queue.shift());
     if (!q || !q.alive) continue;
-    const holders = [...room.players.values()]
-      .filter(x => x.alive && x.id !== attacker.id && x.hand.some(c => c.type === 'rebut'));
-    if (holders.length) {
-      const pd = {
-        kind: 'rebut', scope: 'group', attackerId: attacker.id, targetId: q.id,
-        cardType: t, dmg: 0, queue, ctx, rebutStack: 0
-      };
+    const pd = {
+      kind: 'rebut', scope: 'group', attackerId: attacker.id, targetId: q.id, affects: q.id,
+      cardType: t, dmg: 0, queue, ctx, rebutStack: 0
+    };
+    // 受益者本人不进人群：增益冲谁来都不会被问「要不要驳回自己的好处」
+    const parties = rebutParties(room, pd);
+    if (parties.length) {
       openWindow(room, pd);
-      if (holders.some(h => h.bot)) scheduleBotResponse(room, pd);
+      if (parties.some(h => h.bot)) scheduleBotResponse(room, pd);
       return;
     }
     applyGroupBuffOne(room, attacker, t, q.id, true, ctx);
@@ -708,15 +732,14 @@ function advanceMass(room, attacker, t, queue) {
   while (queue.length) {
     const q = room.players.get(queue.shift());
     if (!q || !q.alive) continue;
-    const holders = [...room.players.values()]
-      .filter(x => x.alive && x.id !== attacker.id && x.hand.some(c => c.type === 'rebut'));
-    if (holders.length) {
-      const pd = {
-        kind: 'rebut', scope: 'mass', attackerId: attacker.id, targetId: q.id,
-        cardType: t, dmg: 0, queue, rebutStack: 0
-      };
+    const pd = {
+      kind: 'rebut', scope: 'mass', attackerId: attacker.id, targetId: q.id, affects: q.id,
+      cardType: t, dmg: 0, queue, rebutStack: 0
+    };
+    const parties = rebutParties(room, pd);
+    if (parties.length) {
       openWindow(room, pd);
-      if (holders.some(h => h.bot)) scheduleBotResponse(room, pd);
+      if (parties.some(h => h.bot)) scheduleBotResponse(room, pd);
       return;
     }
     openMassTarget(room, attacker, t, q.id, queue);
@@ -1166,7 +1189,8 @@ function applyIntent(room, p, intent) {
     if (pd.kind === 'rebut') {
       const action = intent.action;
       if (action !== 'rebut' && action !== 'pass') return { status: 400, error: 'BAD_VALUE' };
-      if (!p.hand.some(c => c.type === 'rebut')) return { status: 403, error: 'NOT_HOLDER' };
+      // 人群判据与开窗同源：受益者本人、第一层的发起方、上一层刚出过牌的人都不可响应
+      if (!rebutParties(room, pd).some(q => q.id === p.id)) return { status: 403, error: 'NOT_HOLDER' };
       settleWindow(room, pd, { action, actorId: p.id }, action === 'rebut' ? 'used' : 'skipped');
       return { status: 200, ok: true };
     }
@@ -1339,18 +1363,18 @@ function applyIntent(room, p, intent) {
       equipKey: (card.type === 'steal' || card.type === 'teardown') ? intent.equipKey : card.equip
     };
 
-    // 单体锦囊生效前：除发起方外有人持复核驳回就开窗；驳回可连锁，按层数奇偶裁定
+    // 单体锦囊生效前：有「该表态的人」持复核驳回才开窗；驳回可连锁，按层数奇偶裁定
     if (REBUTTABLE.has(card.type)) {
-      const holders = [...room.players.values()]
-        .filter(q => q.alive && q.id !== p.id && q.hand.some(c => c.type === 'rebut'));
-      if (holders.length) {
-        const pd = {
-          kind: 'rebut', scope: 'card', attackerId: p.id, targetId: info.targetId,
-          cardType: card.type, dmg: 0, stealFrom: info.stealFrom, equipKey: info.equipKey, rebutStack: 0
-        };
+      const pd = {
+        kind: 'rebut', scope: 'card', attackerId: p.id, targetId: info.targetId,
+        affects: info.targetId || p.id, cardType: card.type, dmg: 0,
+        stealFrom: info.stealFrom, equipKey: info.equipKey, rebutStack: 0
+      };
+      const parties = rebutParties(room, pd);
+      if (parties.length) {
         log(room, `${p.name} 打出「${cardName(card)}」，等待复核驳回`, p.id);
         openWindow(room, pd);
-        if (holders.some(h => h.bot)) scheduleBotResponse(room, pd);
+        if (parties.some(h => h.bot)) scheduleBotResponse(room, pd);
         return { status: 200, ok: true };
       }
     }
@@ -1496,19 +1520,13 @@ function scheduleBotResponse(room, pd) {
     }
 
     if (pd.kind === 'rebut') {
-      // 补齐席位只在「这张锦囊冲着它来」时驳回，其余放过，不替别人做决定
-      const holder = [...room.players.values()]
-        .find(q => q.bot && q.alive && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
+      // 只在「这一份冲着自己来」时自保；受益者本人已被人群判据排除，不会问自己驳回自己的好处。
+      // 窗内还有真人能表态时保持沉默，不抢先 pass 把别人的机会一起结掉。
+      const parties = rebutParties(room, pd);
+      const holder = parties.find(q => q.bot);
       if (!holder) return;
-      // 增益锦囊（资源统筹 / 团队复盘）冲着谁来都是好事，补齐席位一律不驳回自己那份
-      if (pd.scope === 'group') {
-        // 窗内还有真人持有者时保持沉默，把是否驳回留给真人决定；全是补齐席位才代为放行
-        const humanHolds = [...room.players.values()]
-          .some(q => q.alive && !q.bot && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
-        if (!humanHolds) settleWindow(room, pd, { action: 'pass', actorId: holder.id }, 'skipped');
-        return;
-      }
       const use = pd.targetId === holder.id;
+      if (!use && parties.some(q => !q.bot)) return;
       settleWindow(room, pd, { action: use ? 'rebut' : 'pass', actorId: holder.id }, use ? 'used' : 'skipped');
       return;
     }
