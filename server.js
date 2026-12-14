@@ -1461,7 +1461,8 @@ function scheduleBot(room, p) {
         for (const c of cands) {
           const body = { type: 'play', cardId: c.id };
           if ([...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(c.type)) {
-            const t = targets.find(q => !q.bot) || targets[0];
+            // 目标在所有存活者里等概率随机，不偏向真人也不偏向人机
+            const t = targets.length ? pick(targets) : null;
             if (t) body.targetId = t.id;
           }
           if (applyIntent(room, p, body).status === 200) { acted = true; break; }
@@ -1481,7 +1482,7 @@ function scheduleBot(room, p) {
   }, 900);
 }
 
-// 补齐方作为响应方：三类窗口各有一套判据，命中即止；延迟与出牌节奏同档，窗口早就留好余量
+// 补齐方作为响应方：四类窗口各有一套判据，命中即止；延迟与出牌节奏同档，窗口早就留好余量
 function scheduleBotResponse(room, pd) {
   setTimeout(() => {
     if (room.phase !== 'playing' || room.pending !== pd) return;   // 窗口可能已被放弃 / 离席 / 重置清掉
@@ -1499,6 +1500,14 @@ function scheduleBotResponse(room, pd) {
       const holder = [...room.players.values()]
         .find(q => q.bot && q.alive && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
       if (!holder) return;
+      // 增益锦囊（资源统筹 / 团队复盘）冲着谁来都是好事，补齐席位一律不驳回自己那份
+      if (pd.scope === 'group') {
+        // 窗内还有真人持有者时保持沉默，把是否驳回留给真人决定；全是补齐席位才代为放行
+        const humanHolds = [...room.players.values()]
+          .some(q => q.alive && !q.bot && q.id !== pd.attackerId && q.hand.some(c => c.type === 'rebut'));
+        if (!humanHolds) settleWindow(room, pd, { action: 'pass', actorId: holder.id }, 'skipped');
+        return;
+      }
       const use = pd.targetId === holder.id;
       settleWindow(room, pd, { action: use ? 'rebut' : 'pass', actorId: holder.id }, use ? 'used' : 'skipped');
       return;
@@ -1516,7 +1525,8 @@ function scheduleBotResponse(room, pd) {
     const target = room.players.get(pd.targetId);
     if (!target || !target.alive) return;
     const guarded = (target.equip || []).includes('guard');        // 加急通道本来会挡下，烧兜底是纯亏
-    const use = !guarded && predictDmg(room, pd) >= target.hp;      // 不挡就出局，唯一保命时机
+    // 手里有兜底就出，不留到下次；只有加急通道在场时才省下来
+    const use = !guarded && target.hand.some(c => c.type === 'shield');
     settleWindow(room, pd, { use }, use ? 'used' : 'skipped');
   }, 900);
 }
