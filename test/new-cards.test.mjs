@@ -154,8 +154,8 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
 {
   const fs = await import('node:fs');
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
-  const need = ['fire_push', 'thunder_push', 'suspend', 'harvest', 'chain'];
-  check('N0 五个新牌型都在牌池且文案齐备',
+  const need = ['fire_push', 'thunder_push', 'suspend', 'cutoff', 'harvest', 'chain'];
+  check('N0 六个新牌型都在牌池且文案齐备',
     need.every(t => typeof cfg.DECK[t] === 'number' && typeof cfg.TEXT.cards[t]?.name === 'string'));
   check('N0 两个新配备在册',
     ['pierce', 'twin'].every(k => typeof cfg.TEXT.equips[k]?.name === 'string'));
@@ -346,6 +346,49 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     detail = `判定日志=${judged} / 标记清除=${cleared}`;
   }
   check('N6 暂停排期下个顺位判定并清除标记', ok, detail);
+}
+
+
+// ---- N7 资料断供：下个顺位判定，未通过则该顺位不补查阅但照常处置 ----
+{
+  let ok = false, detail = '未构造';
+  for (let t = 0; t < 600 && !ok; t++) {
+    const room = await makeRoom(['甲', '乙']);
+    const A = room.players[0], B = room.players[1];
+    const d = await driveFor(room, 0, { cutoff: 1 });
+    if (!d) continue;
+    const s = await state(A, room.batch);
+    if (s.seats[s.turnIndex]?.id !== A.playerId) continue;
+    const card = myHand(s).find(c => c.type === 'cutoff');
+    const r1 = await act(A, room.batch, { type: 'play', cardId: card.id, targetId: B.playerId });
+    if (r1.status !== 200) continue;
+    let s1 = await state(A, room.batch);
+    if (s1.pending) { await settleAny(room, s1); s1 = await state(A, room.batch); }
+    if (!seatOf(s1, B).cutoff) continue;
+    // 手里恰好还有第二张时顺带验叠挂拒绝（摸不到不判失败）
+    const dup = myHand(s1).find(c => c.type === 'cutoff');
+    let dupNote = '未凑到第二张';
+    if (dup) {
+      const r2 = await act(A, room.batch, { type: 'play', cardId: dup.id, targetId: B.playerId });
+      const s2 = await state(A, room.batch);
+      const kept = myHand(s2).some(c => c.id === dup.id) && s2.playsUsed === s1.playsUsed;
+      dupNote = r2.status === 409 && r2.json.error === 'DELAY_TAKEN' && kept ? '叠挂被拒且零副作用' : `叠挂 ${r2.status}/${r2.json?.error}`;
+      if (!dupNote.startsWith('叠挂被拒')) continue;
+    }
+    const handB0 = seatOf(s1, B).handCount;
+    await act(A, room.batch, { type: 'end_turn' });
+    const s3 = await state(A, room.batch);
+    const judged = s3.log.filter(l => l.text.includes('资料断供判定'));
+    if (!judged.length) continue;
+    const hit = judged.some(l => l.text.includes('不补查阅'));
+    const grew = seatOf(s3, B).handCount - handB0;
+    // 命中：该顺位一张都没补到手；未命中：至少补到一张（满手例外允许持平）
+    const drawOk = hit ? grew === 0 : grew >= 1 || seatOf(s3, B).handCount >= (s3.you?.handLimit || 5);
+    const stillB = s3.seats[s3.turnIndex]?.id === B.playerId;   // 断供不跳处置，顺位仍归乙
+    ok = !seatOf(s3, B).cutoff && drawOk && stillB;
+    detail = `命中=${hit} 手牌增 ${grew} / 顺位仍归乙=${stillB} / 标记清除=${!seatOf(s3, B).cutoff} / ${dupNote}`;
+  }
+  check('N7 资料断供判定后不补查阅但照常处置', ok, detail);
 }
 
 child.kill();

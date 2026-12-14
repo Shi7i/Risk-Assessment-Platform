@@ -162,16 +162,16 @@ const T = CFG.TEXT;
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const types = Object.keys(cfg.DECK);
   const sum = types.reduce((a, k) => a + cfg.DECK[k], 0);
-  check('V1 牌池 20 类', types.length === 20, types.join(','));
+  check('V1 牌池 21 类', types.length === 21, types.join(','));
   check('V1 权重合计 = 1', Math.abs(sum - 1) < 1e-9, `sum=${sum}`);
   check('V1 已删 scatter / double', !types.includes('scatter') && !types.includes('double'));
   check('V1 锦囊（含群体 query/sweep 与新增三类）都在牌池',
-    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain'].every(t => types.includes(t)));
+    ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'cutoff', 'harvest', 'chain'].every(t => types.includes(t)));
   check('V1 锦囊权重已提高（≥0.35）',
     ['duel', 'teardown', 'steal', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain']
       .reduce((a, k) => a + cfg.DECK[k], 0) >= 0.35);
   check('V1 TEXT.cards 与牌池同键', types.every(t => typeof cfg.TEXT.cards?.[t]?.name === 'string')
-    && Object.keys(cfg.TEXT.cards).length === 20, Object.keys(cfg.TEXT.cards).join(','));
+    && Object.keys(cfg.TEXT.cards).length === 21, Object.keys(cfg.TEXT.cards).join(','));
   check('V1 诸葛连弩落在配备槽（追加需求不限次）',
     cfg.TEXT.equips.crossbow.name === '诸葛连弩'
     && cfg.TEXT.equips.crossbow.note === '进入配备槽，本顺位追加需求不限次数，持续生效');

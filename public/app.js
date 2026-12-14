@@ -12,20 +12,23 @@ const CARD = {
   rebut: { name: '复核驳回', desc: '锦囊生效前打出，抵消一名目标的那一份；可抵消另一张驳回，延时锦囊须在判定时抵消' },
   retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
   expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
-  incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1' },
+  incident: { name: '线上事故', desc: '指定对象，其下个顺位开始时判定，命中缓冲 -1；未命中顺延给下一位未挂者；同一人不可重复挂' },
   query: { name: '集中质询', desc: '对所有其他协作者按座位顺序逐个问询：提交一张追加需求可规避，也可选择不出，缓冲 -1' },
   sweep: { name: '全域排查', desc: '对所有其他协作者按座位顺序逐个问询：出示一张风险兜底可规避，也可选择不出，缓冲 -1' },
   fire_push: { name: '重点督办', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
   thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
-  suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的摸牌与处置' },
+  suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的摸牌与处置，直接换人；同一人不可重复挂' },
+  cutoff: { name: '资料断供', desc: '指定对象，其下个顺位开始时判定：未通过则该顺位不补查阅（含职能与配备加成），仍照常处置与移交；同一人不可重复挂' },
   harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条（受上限约束）' },
   chain: { name: '关联追责', desc: '指定场上两名角色建立关联（可选本人）；任一方受重点督办或加急审计的属性扣减时同等传导给另一名，传导后这一对关联解除' }
 };
-const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'harvest', 'chain'];
+const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'cutoff', 'harvest', 'chain'];
 // 三类「杀」共用每顺位 1 次额度，前端据此做置灰与提示（与服务端 PUSH_TYPES 对齐）
 const PUSH_TYPES = ['push', 'fire_push', 'thunder_push'];
 // 需要指定处置对象的牌型（与服务端 play 意图的 needTarget 对齐）
-const TARGET_TYPES = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'];
+const TARGET_TYPES = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'cutoff', 'chain'];
+// 延时牌与「已挂标记字段」的对应：同类不可叠挂，选已挂者时前端先拦一道
+const DELAY_KEYS = [{ t: 'incident', flag: 'incident' }, { t: 'suspend', flag: 'suspended' }, { t: 'cutoff', flag: 'cutoff' }];
 let ident = loadIdentity();   // 关键：刷新页面必须恢复登记，否则每次「进入」都会新增一个座位
 let state = null;
 let selected = null;
@@ -100,7 +103,7 @@ const CARD_ICON = {
   rebut: 'i-rebut', retro: 'i-retro', expose: 'i-expose', incident: 'i-incident',
   query: 'i-query', sweep: 'i-sweep',
   fire_push: 'i-fire_push', thunder_push: 'i-thunder_push',
-  suspend: 'i-suspend', harvest: 'i-harvest', chain: 'i-chain'
+  suspend: 'i-suspend', cutoff: 'i-cutoff', harvest: 'i-harvest', chain: 'i-chain'
 };
 const EQUIP_ICON = {
   extra_slot: 'i-extra_slot', guard: 'i-guard', recycle: 'i-recycle',
@@ -113,7 +116,7 @@ const CARD_ALIAS = {
   push: '杀', shield: '闪', heal: '桃', wine: '酒', equip: '装备',
   duel: '决斗', teardown: '拆', steal: '顺', budget: '无中', rebut: '无懈',
   retro: '桃园', expose: '火攻', incident: '闪电', query: '南蛮', sweep: '万箭',
-  fire_push: '火杀', thunder_push: '雷杀', suspend: '乐', harvest: '五谷', chain: '铁索'
+  fire_push: '火杀', thunder_push: '雷杀', suspend: '乐', cutoff: '兵粮', harvest: '五谷', chain: '铁索'
 };
 // 复核清单 / 旁听席位没有对应原牌，留空不硬凑
 const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩', pierce: '青釭', twin: '丈八' };
@@ -140,6 +143,7 @@ const CODEX = [
   { type: 'fire_push', kind: 'basic', sem: '箭头加火苗 = 带标记的属性处置' },
   { type: 'thunder_push', kind: 'basic', sem: '箭头加闪电 = 带标记的属性处置' },
   { type: 'suspend', kind: 'func', sem: '暂停符 = 下个顺位判定跳过' },
+  { type: 'cutoff', kind: 'func', sem: '封口容器加叉 = 下个顺位领不到新条目' },
   { type: 'harvest', kind: 'func', sem: '麦穗与容器 = 全场轮流领取' },
   { type: 'chain', kind: 'func', sem: '双环相扣 = 受属性扣减时传导' },
   { type: 'equip', kind: 'equip', sem: '齿轮 = 进入在册配备' },
@@ -259,7 +263,8 @@ async function act(body) {
       NO_PARTNER: '没有可搭配的第二张待处置卡',
       NO_DISCARD: '当前不需要弃牌',
       BAD_COUNT: '弃牌张数不符，请按提示选够',
-      BAD_CARD: '选中的牌已不在手牌里，请重新选择'
+      BAD_CARD: '选中的牌已不在手牌里，请重新选择',
+      DELAY_TAKEN: '该协作者已有同类延时项，换一位'
     };
     notice('处置未受理：' + (map[j.error] || j.error || r.status));
   }
@@ -617,6 +622,10 @@ function refreshSelection() {
   $('chain2-field').hidden = !isChain;
   const chainReady = !isChain || (!!$('target-select').value
     && !!$('chain2-select').value && $('chain2-select').value !== $('target-select').value);
+  // 同类延时标记不可叠加：已挂着的人不能再选为对象
+  const isDelay = !!card && DELAY_KEYS.some(k => card.type === k.t);
+  const picked = s?.seats.find(p => p.id === $('target-select').value);
+  const delayBusy = isDelay && !!picked && picked[DELAY_KEYS.find(k => card.type === k.t).flag];
   // 选「在册配备」时才列对方的具体配备；对方没配备时该选项禁用，避免提交后吃 409
   const target = s?.seats.find(p => p.id === $('target-select').value);
   const targetEquip = target?.equip || [];
@@ -636,7 +645,7 @@ function refreshSelection() {
   const passive = !!card && card.type === 'rebut';
   const pushUsed = !!card && PUSH_TYPES.includes(card.type) && !!s?.you?.pushUsed && !s?.pushUnlimited;
   const wineUsed = !!card && card.type === 'wine' && !!s?.you?.wineUsed;
-  $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed
+  $('btn-play').disabled = !(ok && !passive && !pushUsed && !wineUsed && !delayBusy
     && (!needTarget || ($('target-select').value && chainReady)));
   // 合并呈报：在册「合并呈报」时，选一张非响应卡即可把它与另一张自动搭配成一次追加需求。
   // 只在杀额度未用、已选对象、且手里还有第二张可搭配卡时出现，避免提交后吃 409。
@@ -655,6 +664,7 @@ function refreshSelection() {
       card.type === 'equip' ? UI_TEXT.equipTerm :
         passive ? '这张只能在锦囊结算前响应' :
           isChain ? '两名对象须不同，任一方受属性扣减时同等传导给另一名' :
+            delayBusy ? '该协作者已有同类延时项，换一位' :
             needTarget ? (scoped ? '指定处置对象与处置范围' : '指定处置对象') :
             (CARD[card.type]?.desc || '提交后即时生效');
   // 下一步引导：按优先级择一，全部派生自服务端帧与本机选择，不让位给本地判定
@@ -685,7 +695,7 @@ function renderPlayers(s) {
     const seatNo = String(i + 1).padStart(2, '0');
     const turnTag = isTurn ? '<span class="turn-tag">当前顺位</span>' : '';
     const linkedWith = p.chainedWith ? (s.seats.find(q => q.id === p.chainedWith)?.name || '') : '';
-    const stateTags = `${p.incident ? ' · 事故中' : ''}${p.suspended ? ' · 待判定' : ''}${linkedWith ? ' · 关联 ' + esc(linkedWith) : ''}`;
+    const stateTags = `${p.incident ? ' · 事故中' : ''}${p.cutoff ? ' · 断供中' : ''}${p.suspended ? ' · 排期待判定' : ''}${linkedWith ? ' · 关联 ' + esc(linkedWith) : ''}`;
     // 配备单独成行：右栏窄，和职能/缓冲挤一行会被裁掉看不到对方配备
     return `<div class="${rowCls}" data-tone="${tone}" data-seat="${esc(p.id)}"><span class="seat-badge">${seatNo}</span><b>${esc(p.name)}</b>${turnTag}${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/${p.maxHp || 3} · 待处置 ${p.handCount} · ${statusText}${stateTags}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
   }).join('');

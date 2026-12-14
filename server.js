@@ -37,7 +37,7 @@ const MASS_NEED = { query: 'push', sweep: 'shield' };
 // 全员增益锦囊：按座位逐个目标生效，每张驳回只抵消其中一份
 const GROUP_BUFF = new Set(['harvest', 'retro']);
 // 延时锦囊：目标顺位开始判定时才可被驳回
-const DELAY_TRICK = new Set(['suspend', 'incident']);
+const DELAY_TRICK = new Set(['suspend', 'incident', 'cutoff']);
 const DUTY_KEYS = Object.keys(T.roles || {});
 const EQUIP_KEYS = Object.keys(T.equips || {});
 
@@ -201,6 +201,7 @@ function publicState(room, viewerId) {
         equip: (p.equip || []).slice(),
         incident: !!p.incident,
         suspended: !!p.suspended,
+        cutoff: !!p.cutoff,
         chainedWith: p.chainedWith || null
       };
     }),
@@ -262,6 +263,7 @@ function resetToLobby(room) {
     p.duty = null;
     p.incident = false;
     p.suspended = false;
+    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false;
     p.chainedWith = null;
     if (!p.bot) p.lastSeen = stamp;   // 给全场一个完整回收窗口，回登记页同帧不误踢
   }
@@ -336,20 +338,23 @@ function prepareTurn(room) {
     p.hand.push({ id: 'c' + (++cardSeq), type: 'shield' });
     log(room, `${p.name} 依职能「${dutyName('manager')}」补一张风险兜底`, p.id);
   }
+  // 资料断供命中：整次补查阅作废，含设计职能与「旁听席位」的加量
   const draw = G.drawPerTurn + (p.duty === 'design' ? 1 : 0) + (p.equip?.includes('insight') ? 1 : 0);
   const slots = Math.max(0, handLimitFor(p) - p.hand.length);
-  for (let i = 0; i < Math.min(draw, slots); i++) p.hand.push(drawCard(p));
+  if (p.skipDraw) p.skipDraw = false;
+  else for (let i = 0; i < Math.min(draw, slots); i++) p.hand.push(drawCard(p));
   log(room, `${p.name} 取得当前顺位`, p.id);
   return p;
 }
 
 // 线上事故：顺位开始时判定一次。命中 -1 并清标记；未命中顺延给下一位存活者（无人可顺延则解除）
-function nextAliveAfter(room, from) {
+// free 传入时只找还能承接该标记的人（同类延时标记不可叠加）
+function nextAliveAfter(room, from, free) {
   const list = room.seats.map(id => room.players.get(id)).filter(Boolean);
   const i = list.findIndex(q => q.id === from.id);
   for (let k = 1; k <= list.length; k++) {
     const q = list[(i + k) % list.length];
-    if (q && q.alive && q.id !== from.id) return q;
+    if (q && q.alive && q.id !== from.id && (!free || free(q))) return q;
   }
   return null;
 }
@@ -367,7 +372,7 @@ function resolveIncident(room, me) {
     }
     return true;
   }
-  const next = nextAliveAfter(room, me);
+  const next = nextAliveAfter(room, me, q => !q.incident);
   if (next) {
     next.incident = true;
     next.incidentFrom = fromId;   // 顺延只转移标记，发起方不变，判定时驳回判据随之沿用
@@ -389,9 +394,9 @@ function beginTurn(room) {
 // 延时判定区入口：还有标记就先判，若场上（除发起方外）持驳回则开窗等裁定；没有则直接判定
 function enterDelayStage(room, me) {
   if (room.phase !== 'playing' || !me || !me.alive) return;
-  const t = me.incident ? 'incident' : me.suspended ? 'suspend' : null;
+  const t = me.incident ? 'incident' : me.cutoff ? 'cutoff' : me.suspended ? 'suspend' : null;
   if (!t) { startPlayingTurn(room, me); return; }
-  const fromId = t === 'incident' ? me.incidentFrom : me.suspendFrom;
+  const fromId = t === 'incident' ? me.incidentFrom : t === 'cutoff' ? me.cutoffFrom : me.suspendFrom;
   const pd = {
     kind: 'rebut', scope: 'delay', cardType: t,
     attackerId: fromId || null, targetId: me.id, affects: me.id, dmg: 0, rebutStack: 0
@@ -415,6 +420,17 @@ function resolveOneDelay(room, me, t) {
       if (w) finish(room, w);
       else advanceTurn(room);
       return false;
+    }
+  } else if (t === 'cutoff') {
+    me.cutoff = false;
+    me.cutoffFrom = null;
+    if (Math.random() < 0.5) {
+      // 只断本顺位的补查阅，处置照常；标记留在顺位级由 prepareTurn 消费，
+      // 之后再判同人身上的其余延时标记，不因断供而跳过判定链
+      me.skipDraw = true;
+      log(room, T.notes.cutoffHit.replace(/\{name\}/g, me.name), me.id);
+    } else {
+      log(room, T.notes.cutoffPass.replace(/\{name\}/g, me.name), me.id);
     }
   } else if (t === 'suspend') {
     me.suspended = false;
@@ -714,6 +730,7 @@ function afterDelayRebut(room, pd, negated) {
   if (negated) {
     if (t === 'suspend') { me.suspended = false; me.suspendFrom = null; }
     if (t === 'incident') { me.incident = false; me.incidentFrom = null; }
+    if (t === 'cutoff') { me.cutoff = false; me.cutoffFrom = null; }
     log(room, `${me.name} 的「${cardName({ type: t })}」判定被复核驳回，本次不生效`, me.id);
     enterDelayStage(room, me);   // 标记已清，继续检查同一顺位其余延时项 / 摸牌
     return;
@@ -881,11 +898,11 @@ function resolveCard(room, p, info) {
       target.incidentFrom = p.id;   // 记录发起方：判定时驳回的窗口排除他自己
       log(room, `${p.name} 给 ${target.name} 登记线上事故，其下个顺位开始时判定`, p.id);
     }
-  } else if (t === 'suspend') {
+  } else if (t === 'suspend' || t === 'cutoff') {
     if (target) {
-      target.suspended = true;
-      target.suspendFrom = p.id;
-      log(room, `${p.name} 给 ${target.name} 提交暂停排期，其下个顺位开始时判定`, p.id);
+      if (t === 'suspend') { target.suspended = true; target.suspendFrom = p.id; }
+      else { target.cutoff = true; target.cutoffFrom = p.id; }
+      log(room, `${p.name} 给 ${target.name} ${t === 'suspend' ? '提交暂停排期' : '登记资料断供'}，其下个顺位开始时判定`, p.id);
     }
   } else if (t === 'harvest') {
     // 资源统筹：全员增益，按座位逐个目标生效，每张驳回只抵其中一份
@@ -1320,7 +1337,7 @@ function applyIntent(room, p, intent) {
     if (card.type === 'wine' && p.turnFlags?.wineUsed) return { status: 409, error: 'WINE_USED' };
 
     // 需要指定对象的条目；临时调用在未选对象时由服务端随机挑一个可调用者兜底
-    const needTarget = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'chain'].includes(card.type);
+    const needTarget = [...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend', 'cutoff', 'chain'].includes(card.type);
     let target = null;
     let chainWith = null;
     if (needTarget) {
@@ -1333,6 +1350,11 @@ function applyIntent(room, p, intent) {
       // 关联追责选的是场上两名角色，本人可以是其中之一；其余条目仍须指定他人
       if (!target || !target.alive || (card.type !== 'chain' && target.id === p.id)) {
         return { status: 409, error: 'BAD_TARGET' };
+      }
+      // 同一人身上不能同时存在同类型的延时锦囊：已挂者直接拒，牌与额度都不扣
+      if ((card.type === 'incident' && target.incident) || (card.type === 'suspend' && target.suspended)
+        || (card.type === 'cutoff' && target.cutoff)) {
+        return { status: 409, error: 'DELAY_TAKEN' };
       }
       if (card.type === 'chain') {
         const second = room.players.get(intent.chainWith);
@@ -1426,6 +1448,7 @@ function start(room) {
     p.turnFlags = {};
     p.incident = false;
     p.suspended = false;
+    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false;
     p.chainedWith = null;
     p.hp = maxHpFor(p);   // 行政起始缓冲 4 点，其余 3 点
     p.hand = [];
@@ -1449,7 +1472,7 @@ function addBot(room) {
     id, name: '工位 ' + CODE[Math.floor(Math.random() * CODE.length)] + '-' + (10 + Math.floor(Math.random() * 89)),
     token: null, duty: null, dutyChoice: null, equip: [], turnFlags: {},
     hp: G.maxHp, hand: [], alive: true,
-    incident: false, suspended: false, chainedWith: null,
+    incident: false, suspended: false, cutoff: false, cutoffFrom: null, skipDraw: false, chainedWith: null,
     connected: true, bot: true, lastSeen: now()
   };
   room.players.set(id, p);
@@ -1509,7 +1532,13 @@ function scheduleBot(room, p) {
               body.targetId = a.id;
               body.chainWith = pick(pool.filter(q => q.id !== a.id)).id;
             }
-          } else if ([...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose', 'incident', 'suspend'].includes(c.type)) {
+          } else if (DELAY_TRICK.has(c.type)) {
+            // 同类延时标记不可叠加：只在还有人未挂时出手，且随机选一位未挂的
+            const free = targets.filter(q => !(c.type === 'incident' ? q.incident
+              : c.type === 'suspend' ? q.suspended : q.cutoff));
+            const t = free.length ? pick(free) : null;
+            if (t) body.targetId = t.id;
+          } else if ([...PUSH_TYPES, 'steal', 'duel', 'teardown', 'expose'].includes(c.type)) {
             // 目标在所有存活者里等概率随机，不偏向真人也不偏向人机
             const t = targets.length ? pick(targets) : null;
             if (t) body.targetId = t.id;
