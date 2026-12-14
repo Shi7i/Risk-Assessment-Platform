@@ -187,20 +187,30 @@ $('btn-theme').onclick = () => {
 };
 
 // 卡牌图鉴：侧栏入口切换；分类按钮只改展示。图鉴是只读说明，不碰游戏状态。
+// 侧栏高亮跟着视图走：评审与图鉴互斥，其余条目仍是装饰
+function syncNav() {
+  if ($('nav-board')) $('nav-board').classList.toggle('active', !codexOpen);
+  if ($('nav-codex')) $('nav-codex').classList.toggle('active', codexOpen);
+}
 function showCodex(on) {
   codexOpen = on;
   const codex = $('codex');
   if (!codex) return;
   codex.hidden = !on;
+  syncNav();
   if (on) {
     $('lobby').hidden = true;
     $('board').hidden = true;
     renderCodex('all');
-  } else if (state) {
-    render(state);
+    return;
   }
+  // 首帧未到时 state 为空，没有 render 可依赖；此时必须显式恢复登记区，
+  // 否则 lobby / board / codex 三块全隐藏，页面就是一片空白
+  if (state) render(state);
+  else { $('lobby').hidden = false; $('board').hidden = true; }
 }
 if ($('nav-codex')) $('nav-codex').onclick = e => { e.preventDefault(); showCodex(!codexOpen); };
+if ($('nav-board')) $('nav-board').onclick = e => { e.preventDefault(); showCodex(false); };
 if (typeof document.querySelectorAll === 'function') {
   document.querySelectorAll('.codex-tabs .btn').forEach(b => {
     b.onclick = () => renderCodex(b.dataset.codex);
@@ -316,7 +326,8 @@ function render(s) {
   }
 
   if (s.phase === 'lobby') {
-    $('lobby').hidden = false;
+    // 图鉴打开时状态帧照常到达，登记区不能被它重新掀出来
+    $('lobby').hidden = !!codexOpen;
     $('board').hidden = true;
     // 刷新恢复后把登记框填回本人信息，避免再点「进入」时回退到默认批次另起一个座位
     if (!$('input-name').value.trim()) {
