@@ -8,7 +8,7 @@ const CARD = {
   steal: { name: '临时调用', desc: '指定对象，顺走一张待处置卡或一件在册配备' },
   duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
   teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备；无可撤时改为补查阅一条' },
-  budget: { name: '预算追加', desc: '自己补查两条待处置卡（受上限约束）' },
+  budget: { name: '预算追加', desc: '自己补查两条待处置卡' },
   rebut: { name: '复核驳回', desc: '锦囊生效前打出，抵消一名目标的那一份；可抵消另一张驳回，延时锦囊须在判定时抵消' },
   retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
   expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
@@ -19,7 +19,7 @@ const CARD = {
   thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
   suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的处置（仍照常补查阅），直接换人；同一人不可重复挂' },
   cutoff: { name: '资料断供', desc: '指定对象，其下个顺位开始时判定：未通过则该顺位不补查阅（含职能与配备加成），仍照常处置与移交；同一人不可重复挂' },
-  harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条（受上限约束）' },
+  harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条' },
   chain: { name: '关联追责', desc: '指定场上两名角色建立关联（可选本人）；任一方受重点督办或加急审计的属性扣减时同等传导给另一名，传导后这一对关联解除' }
 };
 const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'cutoff', 'harvest', 'chain'];
@@ -258,6 +258,7 @@ async function act(body) {
       NO_TWIN: '需先在册「合并呈报」配备',
       NO_PARTNER: '没有可搭配的第二张待处置卡',
       NO_DISCARD: '当前不需要弃牌',
+      DISCARD_PENDING: '请先确认弃置或点「继续处置」',
       BAD_COUNT: '弃牌张数不符，请按提示选够',
       BAD_CARD: '选中的牌已不在手牌里，请重新选择',
       DELAY_TAKEN: '该协作者已有同类延时项，换一位',
@@ -609,7 +610,7 @@ function refreshSelection() {
   const s = state;
   const card = s?.you?.hand?.find(c => c.id === selected);
   const isMine = s?.seats[s.turnIndex]?.id === s.you?.id;
-  const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending;
+  const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending && !s.discard;
   const needTarget = !!card && TARGET_TYPES.includes(card.type);
   const scoped = !!card && (card.type === 'steal' || card.type === 'teardown');
   // 关联追责要两名互不相同的角色，本人可以是其中之一
@@ -668,7 +669,7 @@ function refreshSelection() {
   if (guide) {
     let g = '';
     if (s?.pending) g = '有窗口待响应，请先在上方处理';
-    else if (s?.phase === 'playing' && s.discard?.playerId === s.you?.id) g = '本顺位结束前需弃置多余待处置卡';
+    else if (s?.phase === 'playing' && s.discard?.playerId === s.you?.id) g = '本顺位结束前需弃置多余待处置卡，或点「继续处置」返回';
     else if (s?.phase === 'playing' && isMine && !card) g = '选中一张待处置卡开始；也可直接点上方协作者设为处置对象';
     else if (s?.phase === 'playing' && isMine && card) g = '确认对象后提交，或点「结束当前顺位」让出顺位';
     else if (s?.phase === 'playing') g = '等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置';
@@ -926,6 +927,11 @@ function respondShape(primary) {
 }
 $('btn-shield-use').onclick = () => sendRespond(respondShape(true));
 $('btn-shield-skip').onclick = () => sendRespond(respondShape(false));
+$('btn-resume').onclick = async () => {
+  if (!state?.discard) return;
+  const ok = await act({ type: 'resume_play' });
+  if (ok) { discardSel = []; selected = null; }
+};
 $('btn-discard').onclick = async () => {
   if (!state?.discard || discardSel.length !== state.discard.count) return;
   const ok = await act({ type: 'discard', cardIds: discardSel.slice() });

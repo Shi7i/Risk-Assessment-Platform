@@ -107,7 +107,7 @@ async function clearPending(b, s, ids) {
       }
       for (const p of s.seats) {
         if (p.hp < 0 || p.hp > (p.maxHp || 3)) badHp++;
-        if (p.handCount < 0 || p.handCount > 7) badHand++;
+        if (p.handCount < 0) badHand++;
         if (!p.duty) noDuty++;
       }
       // 出牌张数不设限后，playsLeft 只剩「防跑飞上限余量」：开局满值、随处置递减、永不为负。
@@ -159,7 +159,7 @@ async function clearPending(b, s, ids) {
   check('T4 在册配备恒不超 2 件（负向）', overLimit === 0, `max=${maxEquip}`);
   check('T5 替换 / 撤下有记录', replacedLog > 0, `记录 ${replacedLog} 条`);
   check('T6 缓冲恒在各自上限内（负向，行政 4 点）', badHp === 0, `越界 ${badHp}`);
-  check('T6 待处置卡恒不超上限（负向）', badHand === 0, `越界 ${badHand}`);
+  check('T6 待处置卡数量恒非负（负向）', badHand === 0, `越界 ${badHand}`);
   check('T6 职能恒非空（负向）', noDuty === 0, `缺失 ${noDuty}`);
   check('T6 顺位额度恒在 0–60（负向）', badPlays === 0, `越界 ${badPlays} 样本=${JSON.stringify(badPlaysSample)}`);
   check('T6 身份字段零下发（负向）', leaked === 0, `下发 ${leaked}`);

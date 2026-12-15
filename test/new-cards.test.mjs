@@ -382,8 +382,8 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     if (!judged.length) continue;
     const hit = judged.some(l => l.text.includes('不补查阅'));
     const grew = seatOf(s3, B).handCount - handB0;
-    // 命中：该顺位一张都没补到手；未命中：至少补到一张（满手例外允许持平）
-    const drawOk = hit ? grew === 0 : grew >= 1 || seatOf(s3, B).handCount >= (s3.you?.handLimit || 5);
+    // 命中：该顺位一张都没补到手；未命中：至少补到一张
+    const drawOk = hit ? grew === 0 : grew >= 1;
     const stillB = s3.seats[s3.turnIndex]?.id === B.playerId;   // 断供不跳处置，顺位仍归乙
     ok = !seatOf(s3, B).cutoff && drawOk && stillB;
     detail = `命中=${hit} 手牌增 ${grew} / 顺位仍归乙=${stillB} / 标记清除=${!seatOf(s3, B).cutoff} / ${dupNote}`;

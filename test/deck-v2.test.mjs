@@ -192,7 +192,7 @@ const T = CFG.TEXT;
 {
   const hits = new Map();
 
-  // 预算追加：自己摸 2 张（受上限约束）
+  // 预算追加：自己摸 2 张（不设手牌上限）
   {
     let done = false;
     for (let t = 0; t < 80 && !done; t++) {
@@ -203,13 +203,12 @@ const T = CFG.TEXT;
       const s0 = await state(A, room.batch);
       const card = myHand(s0).find(c => c.type === 'budget');
       const before = myHand(s0).length;
-      const cap = s0.you.handLimit;
       const r = await act(A, room.batch, { type: 'play', cardId: card.id });
       let s1 = await state(A, room.batch);
       if (s1.pending) { await settleAny(room, s1); s1 = await state(A, room.batch); }
       if (r.status !== 200) continue;
       const after = myHand(s1).length + (s1.seats[s1.turnIndex]?.id === A.playerId ? 0 : 0);
-      const expect = Math.min(cap, before - 1 + 2);
+      const expect = before - 1 + 2;
       hits.set('budget', after === expect && s1.log.some(l => l.text.includes('预算追加')));
       done = true;
     }
