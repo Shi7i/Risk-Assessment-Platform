@@ -473,8 +473,8 @@ const T = (await cfgRes.json()).TEXT;
   check('前端无 ROLE 常量', !/const\s+ROLE\s*=/.test(app));
   check('页头 over 只显示中性状态',
     /s\.phase === 'lobby' \? '待登记' : s\.phase === 'playing' \? '评审中' : '评审已结束'/.test(app));
-  check('over 横幅收起（等待响应期间同样让位）',
-    /if \(s\.phase === 'over' \|\| s\.pending\) notice\(''\)/.test(app));
+  check('对局中顶部不弹顺位提示（响应窗口 / 结论态同样让位）',
+    !/当前顺位是你/.test(app) && /notice\(''\)/.test(app));
   check('前端不用 winner 查名字拼结论', !/survivorTpl|resultText|s\.winner/.test(app));
   check('.card-role 工位职能样式未删除', /\.card-role/.test(fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8')));
 

@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>迭代风险评审 · 界面重设计原型（工单流水线）</title>
+<style>
+/* ============================================================
+   方向：内部工单 / 流程文档。纸感中性底 + 单一强调色（青蓝）。
+   层级靠字重、间距与细分隔线拉开，不靠渐变色块。
+   ============================================================ */
+:root{
+  --paper:#f4f2ee; --panel:#fffefb; --panel-2:#faf8f4; --line:#e2ded6; --line-strong:#cec9bf;
+  --ink:#1d1f22; --ink-2:#4a4f57; --ink-3:#767d87; --ink-4:#9aa1ab;
+  --brand:#175f74; --brand-ink:#0e4557; --brand-wash:#e6f0f3; --brand-line:#a9c9d3;
+  --mark:#8a5a12; --mark-wash:#f7efdd; --mark-line:#dcc79c;
+  --risk:#8f3138; --risk-wash:#f7e8e9; --risk-line:#e0babc;
+  --done:#2f6a48; --done-wash:#e8f1eb; --done-line:#b9d5c4;
+  --lane:#2c4b6b;
+  --r:3px; --mono:Consolas,"SFMono-Regular","Courier New",monospace;
+  --ui:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif;
+  --sh:0 1px 2px rgba(28,32,38,.06);
+  --sh-pop:0 10px 34px rgba(24,28,34,.16),0 0 0 1px var(--line);
+}
+html[data-mode="dark"]{
+  --paper:#14171a; --panel:#1b1f23; --panel-2:#1f242a; --line:#2c3238; --line-strong:#3c444c;
+  --ink:#e8eaec; --ink-2:#b9bfc6; --ink-3:#8b939c; --ink-4:#6a727b;
+  --brand:#6fc0d4; --brand-ink:#a4dcea; --brand-wash:#16323c; --brand-line:#2c5f6f;
+  --mark:#d6a95c; --mark-wash:#2c2417; --mark-line:#5c4a24;
+  --risk:#e58c94; --risk-wash:#2e1c1e; --risk-line:#5e3538;
+  --done:#89c9a3; --done-wash:#16281e; --done-line:#2f5741;
+  --lane:#8fb6dd;
+  --sh:0 1px 2px rgba(0,0,0,.4);
+  --sh-pop:0 12px 40px rgba(0,0,0,.55),0 0 0 1px var(--line);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{display:flex;flex-direction:column}
+body{background:var(--paper);color:var(--ink);font:13px/1.6 var(--ui);-webkit-font-smoothing:antialiased}
+b,strong{font-weight:600}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button{font-family:inherit}
+
+/* ---------- 原型工具条（非界面本身） ---------- */
+.pbar{position:sticky;top:0;z-index:99;display:flex;gap:6px;align-items:center;flex-wrap:wrap;
+  padding:8px 14px;background:#1e2226;border-bottom:1px solid #33393f}
+.pbar .t{font-size:12px;font-weight:600;color:#eef1f3;margin-right:10px;white-space:nowrap}
+.pbar .t small{color:#8b939c;font-weight:400;margin-left:6px}
+.pbar button{background:#282d32;color:#c3cad1;border:1px solid #3a4147;border-radius:var(--r);
+  padding:4px 10px;font-size:12px;cursor:pointer}
+.pbar button.on{background:#eef1f3;color:#191c1f;border-color:#eef1f3;font-weight:600}
+.pbar .right{margin-left:auto}
+
+/* ---------- 应用外壳 ---------- */
+.frame{flex:1;min-height:0;display:flex;flex-direction:column;min-width:1180px;margin:0 auto;padding:16px 18px 22px;width:100%}
+.shell{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);overflow:hidden}
+
+/* 顶部状态轨：替代原大页头 */
+.rail{display:flex;align-items:center;gap:0;border-bottom:1px solid var(--line);background:var(--panel-2);min-height:46px}
+.rail .seg{padding:0 16px;border-right:1px solid var(--line);height:46px;display:flex;align-items:center;gap:8px}
+.rail .seg:last-child{border-right:0}
+.rail .seg.grow{flex:1;border-right:0}
+.rail .k{font-size:10px;letter-spacing:.08em;color:var(--ink-4);text-transform:uppercase}
+.rail .v{font-size:13px;font-weight:600}
+.rail .v.num{font-family:var(--mono);font-size:15px}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line-strong);
+  border-radius:10px;font-size:11px;color:var(--ink-2);background:var(--panel)}
+.chip.run{border-color:var(--brand-line);background:var(--brand-wash);color:var(--brand-ink)}
+.chip.hold{border-color:var(--mark-line);background:var(--mark-wash);color:var(--mark)}
+.chip svg{width:12px;height:12px}
+.navmini{display:flex;gap:2px}
+.navmini a{padding:5px 11px;font-size:12px;color:var(--ink-3);text-decoration:none;border-radius:var(--r)}
+.navmini a:hover{background:var(--panel-2);color:var(--ink)}
+.navmini a.on{background:var(--brand-wash);color:var(--brand-ink);font-weight:600}
+
+/* 三列主体：队列 / 工位 / 动态 */
+.grid{flex:1;min-height:0;display:grid;grid-template-columns:284px minmax(0,1fr) 316px}
+.col{border-right:1px solid var(--line);min-width:0;display:flex;flex-direction:column;min-height:0}
+.col:last-child{border-right:0}
+.col-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  padding:11px 14px 8px;border-bottom:1px solid var(--line)}
+.col-h h2{margin:0;font-size:12px;letter-spacing:.02em;font-weight:600}
+.col-h .sub{font-size:11px;color:var(--ink-4)}
+
+/* ---------- ① 处置队列 ---------- */
+.queue{flex:1;min-height:0;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.q{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 11px 11px}
+.q.me{border-color:var(--brand-line);background:var(--brand-wash)}
+.q.out{opacity:.5}
+.q .top{display:flex;align-items:center;gap:8px}
+.q .no{font-family:var(--mono);font-size:11px;color:var(--ink-4);letter-spacing:.04em}
+.q .nm{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q .tagme{margin-left:auto;font-size:10px;color:var(--brand-ink);background:var(--panel);border:1px solid var(--brand-line);
+  border-radius:2px;padding:1px 5px}
+.q .tag{margin-left:auto;font-size:10px;color:var(--ink-3);border:1px solid var(--line-strong);border-radius:2px;padding:1px 5px}
+.q .bar{margin-top:9px;display:flex;align-items:center;gap:8px}
+.pips{display:flex;gap:3px}
+.pip{width:14px;height:6px;border-radius:1px;background:var(--line)}
+.pip.on{background:var(--brand)}
+.pip.low{background:var(--risk)}
+.q .hp{font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+.q .meta{margin-top:8px;font-size:11px;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:4px 10px}
+.q .flags{margin-top:7px;display:flex;flex-wrap:wrap;gap:4px}
+.flag{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 6px;border-radius:2px;
+  border:1px solid var(--mark-line);background:var(--mark-wash);color:var(--mark)}
+.flag.link{border-color:var(--risk-line);background:var(--risk-wash);color:var(--risk)}
+.flag svg{width:11px;height:11px}
+.q.turn{box-shadow:inset 3px 0 0 var(--brand)}
+.q .scan{position:absolute;left:-1px;top:-1px;bottom:-1px;width:3px;background:var(--risk);border-radius:1px}
+
+/* ---------- ② 工位（主区）：顶部交互槽 + 底部常驻待处置卡 ---------- */
+.work{flex:1;min-height:0;display:flex;flex-direction:column}
+
+/* 交互槽：只有需要表态或出结论时才有内容，位置固定不跳动 */
+.stage{position:relative;flex:1;padding:14px;display:flex;flex-direction:column;gap:14px;min-height:0;overflow:auto}
+.alert{position:relative;border:1px solid var(--brand-line);border-left-width:4px;border-radius:var(--r);
+  background:var(--panel);box-shadow:var(--sh-pop);padding:13px 15px;display:grid;
+  grid-template-columns:44px minmax(0,1fr) auto;gap:14px;align-items:center}
+.alert.risk{border-color:var(--risk-line);border-left-color:var(--risk)}
+.alert.mark{border-color:var(--mark-line);border-left-color:var(--mark)}
+.alert .ring{width:44px;height:44px;position:relative}
+.alert .ring svg{transform:rotate(-90deg)}
+.alert .ring .n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-family:var(--mono);font-size:13px;font-weight:600}
+.alert h3{margin:0 0 3px;font-size:13.5px}
+.alert p{margin:0;font-size:12.5px;color:var(--ink-2)}
+.alert p em{font-style:normal;font-weight:600;color:var(--ink)}
+.alert .acts{display:flex;gap:7px;align-items:center}
+.steps{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;color:var(--ink-3)}
+.steps .st{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border:1px solid var(--line);border-radius:10px}
+.steps .st.on{border-color:var(--brand-line);background:var(--brand-wash);color:var(--brand-ink)}
+.steps .st.used{border-color:var(--risk-line);background:var(--risk-wash);color:var(--risk)}
+.alert.done{border-color:var(--done-line);border-left-color:var(--done);background:var(--done-wash)}
+.alert.done .lb{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--done)}
+.alert.done h3{font-size:19px;margin-top:2px}
+
+/* 空闲占位：交互槽无内容时撑住同一块视野 */
+.idle{flex:1;min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  border:1px dashed var(--line-strong);border-radius:var(--r);color:var(--ink-4);font-size:11.5px;text-align:center;padding:16px}
+.idle .big{font-size:13px;font-weight:600;color:var(--ink-3)}
+.idle svg{width:24px;height:24px;color:var(--line-strong)}
+
+/* 底部常驻工位：额度 / 待处置卡 / 配备 / 操作台，任何状态下都在同一位置 */
+.dock{flex:none;border-top:1px solid var(--line);background:var(--panel-2);padding:11px 14px 12px;
+  display:flex;flex-direction:column;gap:10px;min-height:0}
+.dock-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-3)}
+.dock-h b{color:var(--ink);font-weight:600;font-size:12.5px}
+.dock-h .mono{color:var(--ink)}
+.dock-h .right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.guide{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--ink-3)}
+.guide span:first-child{color:var(--brand)}
+/* 队列后续提示：说明下一扇窗会开给谁，避免误以为同时有多项待办 */
+.nextin{display:flex;gap:9px;align-items:center;border:1px dashed var(--line-strong);border-radius:var(--r);
+  padding:9px 12px;font-size:11.5px;color:var(--ink-3)}
+.nextin svg{width:14px;height:14px;color:var(--ink-4);flex:none}
+.nextin b{color:var(--ink-2);font-weight:600}
+.dock .hand{max-height:214px;overflow:auto;padding:1px}
+.dock .gear{padding:0}
+.dock .ops{border-top:0;background:none;padding:0;margin-top:auto}
+/* 响应期间工位只读：卡面仍要看得清，只压暗配备轨与操作台 */
+.dock.lock .gear,.dock.lock .ops{opacity:.55}
+
+/* 牌墙 */
+.hand{display:grid;grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:9px}
+.hc{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
+  padding:10px 11px 11px;cursor:pointer;box-shadow:var(--sh)}
+.hc:hover{border-color:var(--line-strong)}
+.hc.on{border-color:var(--brand);box-shadow:inset 0 3px 0 var(--brand),var(--sh-pop)}
+.hc.dim{opacity:.42}
+.hc .cat{font-size:10px;letter-spacing:.08em;color:var(--ink-4);text-transform:uppercase}
+.hc .nm{display:flex;align-items:center;gap:6px;margin-top:5px;font-size:13px;font-weight:600}
+.hc .nm svg{width:15px;height:15px;color:var(--brand);flex:none}
+.hc .alias{position:absolute;top:7px;right:8px;font-size:10px;color:var(--ink-4);font-family:var(--mono)}
+.hc .ds{margin-top:6px;font-size:11.5px;color:var(--ink-3);line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hc .cnt{position:absolute;bottom:8px;right:10px;font-family:var(--mono);font-size:11px;color:var(--ink-4)}
+.hc.pick::after{content:"";position:absolute;top:7px;left:8px;width:13px;height:13px;border:1px solid var(--line-strong);
+  border-radius:2px;background:var(--panel-2)}
+.hc.pick{padding-left:28px}
+.hc.pick.on{border-color:var(--risk-line);box-shadow:inset 0 3px 0 var(--risk),var(--sh-pop)}
+.hc.pick.on .cat{color:var(--risk)}
+.hc.pick.on::after{background:var(--risk);border-color:var(--risk);
+  box-shadow:inset 2px 1px 0 #fff,inset -2px -4px 0 #fff}
+
+/* 操作台 */
+.ops{border-top:1px solid var(--line);background:var(--panel-2);padding:11px 14px;display:flex;
+  align-items:flex-end;gap:12px;flex-wrap:wrap}
+.f{display:flex;flex-direction:column;gap:4px}
+.f label{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-4)}
+.f select,.f input{min-width:132px;height:30px;border:1px solid var(--line-strong);border-radius:var(--r);
+  background:var(--panel);color:var(--ink);padding:0 8px;font-size:12.5px;font-family:inherit}
+.btn{height:30px;padding:0 14px;border:1px solid var(--line-strong);border-radius:var(--r);
+  background:var(--panel);color:var(--ink-2);font-size:12.5px;cursor:pointer}
+.btn:hover{background:var(--panel-2);color:var(--ink)}
+.btn.go{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+html[data-mode="dark"] .btn.go{color:#0c1417}
+.btn.go:hover{background:var(--brand-ink);color:#fff}
+html[data-mode="dark"] .btn.go:hover{background:var(--brand);color:#0c1417}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.lg{height:34px;padding:0 16px}
+.hint{font-size:11.5px;color:var(--ink-3);padding-bottom:6px}
+.hint.warn{color:var(--mark)}
+
+/* 配备轨 */
+.gear{display:flex;gap:9px;padding:0 14px 12px}
+.slot{flex:1;min-width:0;border:1px dashed var(--line-strong);border-radius:var(--r);padding:9px 11px;background:var(--panel)}
+.slot.fill{border-style:solid}
+.slot .no{font-family:var(--mono);font-size:10px;color:var(--ink-4)}
+.slot .nm{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:3px}
+.slot .nm svg{width:14px;height:14px;color:var(--brand)}
+.slot .ds{font-size:11px;color:var(--ink-3);margin-top:3px}
+.slot .drop{margin-top:6px;font-size:11px;color:var(--brand-ink);background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
+.slot.empty{display:flex;align-items:center;justify-content:center;color:var(--ink-4);font-size:11.5px;min-height:74px}
+
+/* ---------- ③ 动态时间线 + 聊天 ---------- */
+.feed{flex:1;min-height:0;display:flex;flex-direction:column}
+.tl{flex:1;overflow:auto;padding:4px 0 6px;min-height:0}
+.tl li{list-style:none;display:grid;grid-template-columns:56px 1fr;gap:9px;padding:7px 14px;border-bottom:1px solid var(--line)}
+.tl li:last-child{border-bottom:0}
+.tl time{font-family:var(--mono);font-size:11px;color:var(--ink-4);padding-top:1px}
+.tl .tx{font-size:12.5px;color:var(--ink-2)}
+.tl .tx b{color:var(--ink)}
+.tl .tx.sys{color:var(--ink-4);font-size:12px}
+.tl .tx .who{font-weight:600}
+.tl ul{margin:0;padding:0}
+.chatbox{border-top:1px solid var(--line);background:var(--panel-2)}
+.chat-h{display:flex;align-items:center;gap:8px;padding:8px 14px;cursor:pointer;font-size:12px;font-weight:600}
+.chat-h::after{content:"收起";font-size:11px;color:var(--ink-4);font-weight:400}
+.chatbox[data-fold="on"] .chat-h::after{content:"展开"}
+.chat-h .n{font-family:var(--mono);font-size:11px;color:var(--ink-4);font-weight:400;margin-left:auto}
+.chat-list{padding:0 14px 8px;max-height:132px;overflow:auto}
+.chat-list .m{display:flex;gap:8px;padding:4px 0;font-size:12px}
+.chat-list .m .a{color:var(--brand-ink);flex:none;max-width:88px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-list .m .b{color:var(--ink-2)}
+.chat-in{display:flex;gap:6px;padding:8px 14px 11px}
+.chat-in input{flex:1;height:29px;border:1px solid var(--line-strong);border-radius:var(--r);
+  background:var(--panel);color:var(--ink);padding:0 9px;font-size:12.5px;font-family:inherit}
+
+/* ---------- 登记态 ---------- */
+.join{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px;padding:20px;align-content:start}
+.pane{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:16px}
+.pane h3{margin:0 0 4px;font-size:13px}
+.pane .lead{margin:0 0 14px;font-size:12px;color:var(--ink-3)}
+.rows{display:flex;flex-direction:column;gap:11px}
+.duty{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
+.dcard{border:1px solid var(--line);border-radius:var(--r);padding:9px 10px;cursor:pointer;background:var(--panel-2)}
+.dcard.on{border-color:var(--brand);background:var(--brand-wash);box-shadow:inset 0 2px 0 var(--brand)}
+.dcard .n{font-size:12.5px;font-weight:600}
+.dcard .d{font-size:11px;color:var(--ink-3);margin-top:3px;line-height:1.45}
+.seats{display:flex;flex-direction:column;gap:7px}
+.seat{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-2)}
+.seat .av{width:22px;height:22px;border-radius:2px;background:var(--brand-wash);border:1px solid var(--brand-line);
+  display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11px;color:var(--brand-ink)}
+.seat .vac{color:var(--ink-4);font-size:12px}
+.seat .host{margin-left:auto;font-size:10px;color:var(--ink-3);border:1px solid var(--line-strong);border-radius:2px;padding:1px 5px}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--line);border-radius:var(--r)}
+.switch .t{font-size:12.5px;font-weight:600}
+.switch .s{font-size:11px;color:var(--ink-3)}
+.track{width:42px;height:22px;border-radius:11px;background:var(--brand);position:relative;cursor:pointer;flex:none}
+.track i{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:50%;background:#fff}
+.track.off{background:var(--line-strong)}
+.track.off i{left:2px;right:auto}
+.countbar{margin-top:10px;padding:10px 12px;border:1px solid var(--mark-line);background:var(--mark-wash);
+  border-radius:var(--r);color:var(--mark);font-size:12px;display:flex;align-items:center;gap:9px}
+.countbar .n{font-family:var(--mono);font-size:17px;font-weight:700}
+.invite{margin-top:12px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3);
+  border-top:1px dashed var(--line);padding-top:11px}
+.invite code{font-family:var(--mono);color:var(--brand-ink);background:var(--brand-wash);padding:2px 6px;border-radius:2px}
+
+/* ---------- 结论态（在交互槽内呈现） ---------- */
+.rank{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.rk{border:1px solid var(--line);border-radius:var(--r);padding:9px 11px;background:var(--panel)}
+.rk .p{font-family:var(--mono);font-size:10px;color:var(--ink-4)}
+.rk .n{font-size:12.5px;font-weight:600;margin-top:2px}
+.rk .s{font-size:11px;color:var(--ink-3)}
+.rk.live{border-color:var(--done-line);background:var(--done-wash)}
+
+/* ---------- 卡牌图鉴 ---------- */
+.codex{flex:1;min-height:0;overflow:auto;padding:16px 20px 22px}
+.codex .tabs{display:flex;gap:6px;margin-bottom:12px}
+.cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(212px,1fr));gap:10px}
+.cc{border:1px solid var(--line);border-radius:var(--r);padding:11px 12px;background:var(--panel)}
+.cc .hd{display:flex;align-items:center;gap:7px}
+.cc .hd svg{width:16px;height:16px;color:var(--brand)}
+.cc .hd b{font-size:13px}
+.cc .hd .k{margin-left:auto;font-size:10px;color:var(--ink-4);border:1px solid var(--line-strong);border-radius:2px;padding:1px 5px}
+.cc .al{font-family:var(--mono);font-size:10.5px;color:var(--ink-4);margin-top:2px}
+.cc .ds{font-size:11.5px;color:var(--ink-2);margin-top:7px;line-height:1.5}
+.cc .sem{font-size:11px;color:var(--ink-4);margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
+
+/* ---------- 只读周报伪装层 ---------- */
+.decoy{flex:1;min-height:0;overflow:auto;padding:22px 26px}
+.decoy h1{margin:0 0 4px;font-size:19px}
+.decoy .sub{color:var(--ink-3);font-size:12px;margin-bottom:18px}
+table.doc{width:100%;border-collapse:collapse;font-size:12.5px}
+table.doc th,table.doc td{border:1px solid var(--line);padding:8px 10px;text-align:left}
+table.doc th{background:var(--panel-2);font-weight:600;color:var(--ink-2)}
+table.doc td.n{font-family:var(--mono);text-align:right}
+.doccards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}
+.dc{border:1px solid var(--line);border-radius:var(--r);padding:12px;background:var(--panel)}
+.dc .l{font-size:11px;color:var(--ink-4);letter-spacing:.06em;text-transform:uppercase}
+.dc .v{font-family:var(--mono);font-size:21px;font-weight:700;margin-top:4px}
+.dc .d{font-size:11px;color:var(--ink-3);margin-top:2px}
+</style>
+</head>
+<body>
+
+<!-- ===================== 原型工具条 ===================== -->
+<div class="pbar">
+  <span class="t">界面重设计原型<small>工单流水线 · 纸感 / 单强调色</small></span>
+  <button data-s="s1">登记</button>
+  <button data-s="s2" class="on">评审中 · 我的顺位</button>
+  <button data-s="s3">待响应（兜底）</button>
+  <button data-s="s4">群体核查中</button>
+  <button data-s="s5">复核驳回连锁</button>
+  <button data-s="s6">弃牌</button>
+  <button data-s="s7">结论</button>
+  <button data-s="s8">卡牌图鉴</button>
+  <button data-s="s9">只读周报</button>
+  <button class="right" id="mode">切深色</button>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-push" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 12h13M13 7l5 5-5 5"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M9 12l2 2 4-4"/></symbol>
+<symbol id="i-heal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5C19 15.5 12 20 12 20z"/><path d="M12 10v5M9.5 12.5h5"/></symbol>
+<symbol id="i-wine" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M13 3l-2 6h6l-2 6"/><path d="M7 14h10v4a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3v-4z"/></symbol>
+<symbol id="i-equip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="M9 7V5h6v2"/></symbol>
+<symbol id="i-duel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9h10M11 5l4 4-4 4"/><path d="M20 15H10M13 11l-4 4 4 4"/></symbol>
+<symbol id="i-teardown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 7h14M8 7V5h8v2M7 7l1 13h8l1-13"/><path d="M11 11v6M14 11v6"/></symbol>
+<symbol id="i-steal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M12 3v7M9 7l3 3 3-3"/></symbol>
+<symbol id="i-budget" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5" width="12" height="14" rx="2"/><path d="M8 5V3h12v14h-2"/><path d="M17 11h4M19 9v4"/></symbol>
+<symbol id="i-rebut" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8"/><path d="M7 17l10-10"/></symbol>
+<symbol id="i-retro" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="7" cy="9" r="2.4"/><circle cx="17" cy="9" r="2.4"/><path d="M3 19c0-2.4 1.8-4 4-4s4 1.6 4 4"/><path d="M13 19c0-2.4 1.8-4 4-4s4 1.6 4 4"/></symbol>
+<symbol id="i-expose" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+<symbol id="i-incident" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l9 16H3l9-16z"/><path d="M12 9v5M12 17h.01"/></symbol>
+<symbol id="i-query" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="2.6"/><path d="M6 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M12 2v1.5M4.5 5l1 1M19.5 5l-1 1"/></symbol>
+<symbol id="i-sweep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12a9 9 0 0 1 18 0"/><path d="M6 12a6 6 0 0 1 12 0"/><path d="M9.5 12a2.5 2.5 0 0 1 5 0"/><path d="M12 12v8"/></symbol>
+<symbol id="i-suspend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7M14.5 8.5v7"/></symbol>
+<symbol id="i-cutoff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 7h14l-1.4 12H6.4L5 7z"/><path d="M9.5 11l5 4.5M14.5 11l-5 4.5"/></symbol>
+<symbol id="i-harvest" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20c0-5 3.5-8 8-8s8 3 8 8"/><path d="M12 4v7M7 6l3 3M17 6l-3 3"/></symbol>
+<symbol id="i-chain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 14a4 4 0 0 1 0-6l2-2a4 4 0 0 1 6 6l-1 1"/><path d="M14 10a4 4 0 0 1 0 6l-2 2a4 4 0 0 1-6-6l1-1"/></symbol>
+<symbol id="i-crossbow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h18M6 8l-3 4 3 4"/><path d="M14 6c4 0 6 3 6 6s-2 6-6 6"/></symbol>
+<symbol id="i-guard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z"/><path d="M12 7v10"/></symbol>
+<symbol id="i-armor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M4 12h16"/><path d="M12 5v14"/></symbol>
+<symbol id="i-pierce" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v18M6 9l6-6 6 6"/></symbol>
+<symbol id="i-twin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M9 3h12v12"/><path d="M16 14l4 4"/></symbol>
+<symbol id="i-insight" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18v11H3z"/><path d="M8 21h8M12 17v4"/><path d="M7 10h10M7 13h6"/></symbol>
+<symbol id="i-recycle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 12a8 8 0 0 1 13.5-5.8"/><path d="M20 12a8 8 0 0 1-13.5 5.8"/><path d="M17 3v4h-4M7 21v-4h4"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+</defs></svg>
+
+<!-- =========================================================
+     S1 登记
+     ========================================================= -->
+<div class="frame" id="s1" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip hold">待登记</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><nav class="navmini"><a href="#" class="on">迭代风险评审</a><a href="#">卡牌图鉴</a></nav></div>
+  </div>
+  <div class="join">
+    <div class="pane">
+      <h3>进入处置队列</h3>
+      <p class="lead">填写工位名后进入批次；同批次内按登记顺序安排顺位。</p>
+      <div class="rows">
+        <div class="f"><label>工位名</label><input value="工位 A-07"></div>
+        <div class="f"><label>批次号</label><input value="WB312"></div>
+      </div>
+      <div class="f" style="margin-top:14px"><label>工位职能意向</label>
+        <div class="duty">
+          <div class="dcard"><div class="n">设计</div><div class="d">本顺位多查阅一条，待处置卡上限 6</div></div>
+          <div class="dcard on"><div class="n">开发</div><div class="d">追加需求命中后补查阅一条，每顺位至多 2 次</div></div>
+          <div class="dcard"><div class="n">行政</div><div class="d">起始与上限缓冲 4 点，受击补查阅一次</div></div>
+          <div class="dcard"><div class="n">经理</div><div class="d">低缓冲时补一张风险兜底，抵消成功后补查阅</div></div>
+        </div>
+      </div>
+      <div class="invite">邀请地址 <code>?batch=WB312</code> <button class="btn">复制</button><button class="btn">换一批次</button></div>
+    </div>
+    <div>
+      <div class="pane">
+        <h3>本批席位 <span class="mono" style="color:var(--ink-4)">1 / 3</span></h3>
+        <p class="lead">重复意向按登记先后安排，未选或撞车的由批次补齐。</p>
+        <div class="seats">
+          <div class="seat"><span class="av">A7</span><b>工位 A-07</b><span style="color:var(--ink-3);font-size:11.5px">开发（自选）</span><span class="host">发起</span></div>
+          <div class="seat"><span class="av">—</span><span class="vac">等待协作者登记…</span></div>
+          <div class="seat"><span class="av">—</span><span class="vac">等待协作者登记…</span></div>
+        </div>
+      </div>
+      <div class="pane" style="margin-top:14px">
+        <div class="switch">
+          <div><div class="t">单人空位补齐</div><div class="s">仅 1 人登记时自动补齐空位并进入处置队列</div></div>
+          <div class="track"><i></i></div>
+        </div>
+        <div class="countbar"><span class="n">5</span><span>秒后自动补齐空位并进入处置队列；如需等待协作者加入，可停用此项。</span></div>
+      </div>
+    </div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S2 评审中 · 我的顺位
+     ========================================================= -->
+<div class="frame" id="s2" data-view>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip run"><svg><use href="#i-clock"/></svg>处置队列 · 进行中</span></div>
+    <div class="seg"><span class="k">当前顺位</span><span class="v">工位 A-07</span></div>
+    <div class="seg"><span class="k">仍在队列</span><span class="v num">3 / 3</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><nav class="navmini"><a href="#" class="on">迭代风险评审</a><a href="#">卡牌图鉴</a><a href="#">资源使用统计</a></nav></div>
+    <div class="seg"><button class="btn">离开本批</button></div>
+  </div>
+  <div class="grid">
+    <!-- 队列 -->
+    <div class="col">
+      <div class="col-h"><h2>处置队列</h2><span class="sub">按座位顺序轮转</span></div>
+      <div class="queue">
+        <div class="q me turn">
+          <div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tagme">你</span></div>
+          <div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div>
+          <div class="meta"><span>职能 开发</span><span>待处置 5</span><span>在册 2</span></div>
+        </div>
+        <div class="q">
+          <div class="top"><span class="no">02</span><span class="nm">工位 F-19</span><span class="tag">自动补齐</span></div>
+          <div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div>
+          <div class="flags"><span class="flag"><svg><use href="#i-suspend"/></svg>排期待判定</span><span class="flag link"><svg><use href="#i-chain"/></svg>关联 工位 K-32</span></div>
+          <div class="meta"><span>职能 行政</span><span>待处置 3</span></div>
+        </div>
+        <div class="q">
+          <div class="top"><span class="no">03</span><span class="nm">工位 K-32</span></div>
+          <div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 1 / 3</span></div>
+          <div class="flags"><span class="flag"><svg><use href="#i-incident"/></svg>事故待判定</span><span class="flag link"><svg><use href="#i-chain"/></svg>关联 工位 F-19</span></div>
+          <div class="meta"><span>职能 经理</span><span>待处置 1</span></div>
+        </div>
+        <div class="q out">
+          <div class="top"><span class="no">04</span><span class="nm">工位 D-08</span><span class="tag">已退出</span></div>
+          <div class="meta"><span>职能 设计</span></div>
+        </div>
+      </div>
+    </div>
+    <!-- 工位 -->
+    <div class="col">
+      <div class="work">
+        <!-- 交互槽：空闲时只占位，不改变版面 -->
+        <div class="stage">
+          <div class="idle">
+            <svg><use href="#i-clock"/></svg>
+            <div class="big">当前是你的顺位 · 无待响应</div>
+            <div>响应窗口与评审结论都固定出现在这块区域，底部工位始终可用</div>
+          </div>
+        </div>
+        <!-- 底部常驻工位 -->
+        <div class="dock">
+          <div class="dock-h"><b>待处置卡</b><span class="mono">5 张 / 上限 5</span>
+            <span class="right">本顺位额度 <b class="mono">追加需求 1 次 · 加急交办 1 次 · 其余不限</b></span>
+          </div>
+          <div class="hand">
+            <div class="hc"><div class="cat">基础</div><div class="nm"><svg><use href="#i-push"/></svg>追加需求</div><div class="alias">杀</div><div class="ds">指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减</div></div>
+            <div class="hc on"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-query"/></svg>集中质询</div><div class="alias">南蛮</div><div class="ds">按座位逐个问询：提交一张追加需求可规避，也可选择不出</div></div>
+            <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-rebut"/></svg>复核驳回</div><div class="alias">无懈</div><div class="ds">锦囊生效前打出，抵消其中一份效果；可连锁</div></div>
+            <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-cutoff"/></svg>资料断供</div><div class="alias">兵粮</div><div class="ds">下个顺位判定：未通过则该顺位不补查阅，仍照常处置</div></div>
+            <div class="hc"><div class="cat">基础</div><div class="nm"><svg><use href="#i-shield"/></svg>风险兜底</div><div class="alias">闪</div><div class="ds">受击时响应，抵消本次缓冲扣减（不能主动打出）</div></div>
+          </div>
+          <div class="guide"><span>→</span><span>可提交「集中质询」：全场逐位核查，未提交者缓冲 -1</span></div>
+          <div class="gear">
+            <div class="slot fill"><div class="no">01</div><div class="nm"><svg><use href="#i-crossbow"/></svg>诸葛连弩</div><div class="ds">本顺位追加需求不限次数</div><button class="drop">撤下</button></div>
+            <div class="slot fill"><div class="no">02</div><div class="nm"><svg><use href="#i-recycle"/></svg>复核清单</div><div class="ds">处置后待处置卡过少时补查阅一条</div><button class="drop">撤下</button></div>
+          </div>
+          <div class="ops">
+            <div class="f"><label>处置对象</label><select><option>工位 F-19</option><option>工位 K-32</option></select></div>
+            <div class="f"><label>处置范围</label><select><option>随机</option><option>待处置卡</option><option>在册配备</option></select></div>
+            <button class="btn go lg">提交处置</button>
+            <button class="btn lg">结束当前顺位</button>
+            <span class="hint">已选：集中质询（锦囊 · 无需指定对象）</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- 动态 -->
+    <div class="col">
+      <div class="feed">
+        <div class="col-h"><h2>最近动态</h2><span class="sub">本批 · 保留整场</span></div>
+        <div class="tl"><ul>
+          <li><time>14:32</time><div class="tx"><span class="who">工位 A-07</span> 配备「诸葛连弩」</div></li>
+          <li><time>14:31</time><div class="tx"><span class="who">工位 K-32</span> 未提交追加需求，「集中质询」命中缓冲 -1</div></li>
+          <li><time>14:31</time><div class="tx"><span class="who">工位 F-19</span> 提交「追加需求」应对「集中质询」，缓冲未扣减</div></li>
+          <li><time>14:30</time><div class="tx"><span class="who">工位 A-07</span> 发起「集中质询」，按座位顺序逐个核查</div></li>
+          <li><time>14:29</time><div class="tx"><span class="who">工位 F-19</span> 的「复核护栏」已撤下，关联传导未扣减缓冲</div></li>
+          <li><time>14:28</time><div class="tx sys">线上事故未命中 工位 D-08，标记顺延至 工位 K-32</div></li>
+          <li><time>14:26</time><div class="tx"><span class="who">工位 A-07</span> 对 工位 D-08 追加需求，缓冲 -1</div></li>
+          <li><time>14:25</time><div class="tx sys">空位补齐完成，评审开始：最后留在处置队列的人得到结论</div></li>
+        </ul></div>
+        <div class="chatbox">
+          <div class="chat-h"><span>协作聊天</span><span class="n">6 条</span></div>
+          <div class="chat-list">
+            <div class="m"><span class="a">工位 F-19</span><span class="b">这条我先挡了，缓冲只剩 2</span></div>
+            <div class="m"><span class="a">工位 K-32</span><span class="b">断供挂我了？下个顺位领不到卡</span></div>
+          </div>
+          <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S3 待响应（追加需求命中）
+     ========================================================= -->
+<div class="frame" id="s3" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip risk" style="border-color:var(--risk-line);background:var(--risk-wash);color:var(--risk)">等待你的响应</span></div>
+    <div class="seg"><span class="k">当前顺位</span><span class="v">工位 F-19</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">响应窗口不自动提交</span></div>
+  </div>
+  <div class="grid">
+    <div class="col"><div class="col-h"><h2>处置队列</h2><span class="sub">响应期间仍可见</span></div>
+      <div class="queue">
+        <div class="q"><div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tag">发起方</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div></div>
+        <div class="q me"><div class="scan"></div><div class="top"><span class="no">02</span><span class="nm">工位 F-19</span><span class="tagme">你</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div><div class="meta"><span>职能 行政</span><span>待处置 3</span><span>兜底 ×1</span></div></div>
+        <div class="q"><div class="top"><span class="no">03</span><span class="nm">工位 K-32</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 1 / 3</span></div></div>
+      </div>
+    </div>
+    <div class="col"><div class="work">
+      <!-- 交互槽：一次只开一扇窗 -->
+      <div class="stage">
+        <div class="alert risk">
+          <div class="ring"><svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--line)" stroke-width="3"/><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--risk)" stroke-width="3" stroke-dasharray="113" stroke-dashoffset="41" stroke-linecap="round"/></svg><span class="n">7</span></div>
+          <div>
+            <h3>追加需求待响应</h3>
+            <p><em>工位 A-07</em> 对你提交追加需求，本次将扣减 <em>1 点</em> 缓冲。你手里有 1 张「风险兜底」，可撤回本次扣减。</p>
+            <div class="steps"><span class="st on">兜底响应</span><span class="st">加急通道：未在册</span><span class="st">超时按放弃处理</span></div>
+          </div>
+          <div class="acts"><button class="btn lg">放弃本次</button><button class="btn go lg">使用风险兜底</button></div>
+        </div>
+        <div class="hint">响应窗口一律由本人显式提交，界面不本地判定超时、不自动提交；本项应答后才会开下一扇窗。</div>
+      </div>
+      <!-- 底部工位常驻，响应期间只读 -->
+      <div class="dock lock">
+        <div class="dock-h"><b>待处置卡</b><span class="mono">3 张 / 上限 5</span>
+          <span class="right">响应窗口剩余 <b class="mono">7s</b> · 工位只读</span>
+        </div>
+        <div class="hand">
+          <div class="hc on"><div class="cat">基础</div><div class="nm"><svg><use href="#i-shield"/></svg>风险兜底</div><div class="alias">闪</div><div class="ds">可用于本次响应：撤回缓冲扣减</div></div>
+          <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-suspend"/></svg>暂停排期</div><div class="alias">乐</div><div class="ds">挂给对象，其下个顺位开始时判定</div></div>
+          <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-expose"/></svg>焦点暴露</div><div class="alias">看破</div><div class="ds">查看一名对象的两张待处置卡</div></div>
+        </div>
+        <div class="gear">
+          <div class="slot empty">空槽位 01</div>
+          <div class="slot empty">空槽位 02</div>
+        </div>
+        <div class="ops">
+          <div class="f"><label>处置对象</label><select disabled><option>—</option></select></div>
+          <button class="btn go lg" disabled>提交处置</button>
+          <span class="hint warn">先应答上方响应窗口，工位操作台稍后解锁</span>
+        </div>
+      </div>
+    </div></div>
+    <div class="col"><div class="feed"><div class="col-h"><h2>最近动态</h2><span class="sub">等待响应期间仍在更新</span></div>
+      <div class="tl"><ul>
+        <li><time>14:41</time><div class="tx"><span class="who">工位 A-07</span> 对 工位 F-19 追加需求，等待对方响应</div></li>
+        <li><time>14:40</time><div class="tx"><span class="who">工位 K-32</span> 登记资料断供，其下个顺位开始时判定</div></li>
+        <li><time>14:38</time><div class="tx sys">工位 F-19 取得当前顺位</div></li>
+      </ul></div>
+      <div class="chatbox">
+        <div class="chat-h"><span>协作聊天</span><span class="n">3 条</span></div>
+        <div class="chat-list">
+          <div class="m"><span class="a">工位 F-19</span><span class="b">这条我先挡了，缓冲只剩 2</span></div>
+          <div class="m"><span class="a">工位 A-07</span><span class="b">挡吧，我还有连弩</span></div>
+        </div>
+        <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+      </div>
+    </div></div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S4 群体核查中（集中质询 / 全域排查）
+     ========================================================= -->
+<div class="frame" id="s4" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip">集中质询 · 全场核查进行中</span></div>
+    <div class="seg"><span class="k">进度</span><span class="v mono">2 / 3</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">发起方 工位 A-07</span></div>
+  </div>
+  <div class="grid">
+    <div class="col"><div class="col-h"><h2>处置队列</h2><span class="sub">核查顺序 02 → 03 → 05</span></div>
+      <div class="queue">
+        <div class="q"><div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tag">发起方</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div><div class="meta"><span>已核查通过（跳过本人）</span></div></div>
+        <div class="q"><div class="top"><span class="no">02</span><span class="nm">工位 F-19</span><span class="tag">已核查</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div><div class="meta"><span>已提交追加需求抵扣</span></div></div>
+        <div class="q me"><div class="scan"></div><div class="top"><span class="no">03</span><span class="nm">工位 K-32</span><span class="tagme">轮到你</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 1 / 3</span></div><div class="meta"><span>职能 经理</span><span>追加需求 ×0</span></div></div>
+        <div class="q"><div class="top"><span class="no">04</span><span class="nm">工位 D-08</span><span class="tag">已退出</span></div></div>
+        <div class="q"><div class="top"><span class="no">05</span><span class="nm">工位 J-11</span><span class="tag">待核查</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div></div>
+      </div>
+    </div>
+    <div class="col"><div class="work">
+      <div class="stage">
+        <div class="alert">
+          <div class="ring"><svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--line)" stroke-width="3"/><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--brand)" stroke-width="3" stroke-dasharray="113" stroke-dashoffset="30" stroke-linecap="round"/></svg><span class="n">8</span></div>
+          <div>
+            <h3>群体核查待响应 · 第 2 / 3 位</h3>
+            <p><em>工位 A-07</em> 发起的「集中质询」轮到你：手里没有「追加需求」，只能选择不出，缓冲 -1。</p>
+            <div class="steps"><span class="st used">追加需求 ×0</span><span class="st">风险兜底不可抵扣</span><span class="st">超时按不出处理</span></div>
+          </div>
+          <div class="acts"><button class="btn lg" disabled>提交追加需求</button><button class="btn go lg">不出，缓冲 -1</button></div>
+        </div>
+        <div class="nextin"><svg><use href="#i-clock"/></svg><span>后续：<b>工位 J-11</b> 待核查（第 3 / 3 位）· 轮到对方时不再打扰你，你只需等待核查链走完</span></div>
+        <div class="hint">逐个开窗、一次只问一人；一张复核驳回只抵这一名目标的那一份。</div>
+      </div>
+      <div class="dock lock">
+        <div class="dock-h"><b>待处置卡</b><span class="mono">1 张 / 上限 5</span>
+          <span class="right">核查链进行中 · 你的操作台只读</span>
+        </div>
+        <div class="hand">
+          <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-rebut"/></svg>复核驳回</div><div class="alias">无懈</div><div class="ds">本轮已无可驳回的窗口：质询对自己这份已结算</div></div>
+        </div>
+        <div class="gear">
+          <div class="slot fill"><div class="no">01</div><div class="nm"><svg><use href="#i-insight"/></svg>评审席位</div><div class="ds">每顺位开始时多补查阅一条</div></div>
+          <div class="slot empty">空槽位 02</div>
+        </div>
+        <div class="ops">
+          <div class="f"><label>处置对象</label><select disabled><option>—</option></select></div>
+          <button class="btn go lg" disabled>提交处置</button>
+          <span class="hint warn">核查链结束后自动恢复操作台</span>
+        </div>
+      </div>
+    </div></div>
+    <div class="col"><div class="feed"><div class="col-h"><h2>最近动态</h2><span class="sub">逐位落记录</span></div>
+      <div class="tl"><ul>
+        <li><time>14:44</time><div class="tx">「全域排查」待 工位 J-11 响应</div></li>
+        <li><time>14:43</time><div class="tx"><span class="who">工位 K-32</span> 未提交追加需求，「集中质询」命中缓冲 -1</div></li>
+        <li><time>14:43</time><div class="tx"><span class="who">工位 F-19</span> 提交「追加需求」应对「集中质询」，缓冲未扣减</div></li>
+        <li><time>14:42</time><div class="tx"><span class="who">工位 A-07</span> 发起「集中质询」，按座位顺序逐个核查</div></li>
+      </ul></div>
+      <div class="chatbox">
+        <div class="chat-h"><span>协作聊天</span><span class="n">9 条</span></div>
+        <div class="chat-list">
+          <div class="m"><span class="a">工位 A-07</span><span class="b">质询走一遍，谁没交谁扣</span></div>
+          <div class="m"><span class="a">工位 J-11</span><span class="b">轮到我的时候提前说一声</span></div>
+        </div>
+        <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+      </div>
+    </div></div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S5 复核驳回连锁
+     ========================================================= -->
+<div class="frame" id="s5" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip">团队复盘 · 一人一份</span></div>
+    <div class="seg"><span class="k">连锁</span><span class="v mono">L2</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">3 份已落 · 1 份在议</span></div>
+  </div>
+  <div class="grid">
+    <div class="col"><div class="col-h"><h2>处置队列</h2><span class="sub">绿=已受益 红=被抵消</span></div>
+      <div class="queue">
+        <div class="q"><div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tag">发起方</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div><div class="meta"><span style="color:var(--done)">这一份已落</span></div></div>
+        <div class="q me"><div class="scan"></div><div class="top"><span class="no">02</span><span class="nm">工位 F-19</span><span class="tagme">你</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div><div class="flags"><span class="flag"><svg><use href="#i-rebut"/></svg>复核驳回 ×1</span></div><div class="meta"><span style="color:var(--risk)">这一份当前被抵消</span></div></div>
+        <div class="q"><div class="top"><span class="no">03</span><span class="nm">工位 K-32</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 4</span></div><div class="meta"><span style="color:var(--done)">这一份已落</span></div></div>
+        <div class="q"><div class="top"><span class="no">05</span><span class="nm">工位 J-11</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div><div class="flags"><span class="flag"><svg><use href="#i-rebut"/></svg>复核驳回 ×2</span></div></div>
+      </div>
+    </div>
+    <div class="col"><div class="work">
+      <div class="stage">
+        <div class="alert">
+          <div class="ring"><svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--line)" stroke-width="3"/><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--brand)" stroke-width="3" stroke-dasharray="113" stroke-dashoffset="22" stroke-linecap="round"/></svg><span class="n">9</span></div>
+          <div>
+            <h3>复核驳回 · 第 2 层</h3>
+            <p><em>工位 J-11</em> 无懈掉了上一张驳回，<em>工位 F-19</em> 的这份「团队复盘」已恢复生效 · 你可再驳回。</p>
+            <div class="steps">
+              <span class="st used">L1 工位 A-07 驳回</span><span class="st on">L2 工位 J-11 反驳回</span><span class="st">L3 待你表态</span>
+            </div>
+          </div>
+          <div class="acts"><button class="btn lg">不作处理</button><button class="btn go lg">复核驳回</button></div>
+        </div>
+        <div class="nextin"><svg><use href="#i-rebut"/></svg><span>裁定口径：奇数层抵消、偶数层恢复 · 你若不作处理，这一份按<em style="font-style:normal;font-weight:600">恢复生效</em>结算</span></div>
+        <div class="hint">每扇窗都写明「哪张锦囊 / 对谁生效 / 第几层 / 上一张是谁」；一张驳回只抵那一名目标的那一份。</div>
+      </div>
+      <div class="dock lock">
+        <div class="dock-h"><b>待处置卡</b><span class="mono">3 张 / 上限 5</span>
+          <span class="right">连锁在议 · 你的操作台只读</span>
+        </div>
+        <div class="hand">
+          <div class="hc on"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-rebut"/></svg>复核驳回</div><div class="alias">无懈</div><div class="ds">可打出续到第 3 层，让这一份重新被抵消</div></div>
+          <div class="hc"><div class="cat">基础</div><div class="nm"><svg><use href="#i-heal"/></svg>资源补位</div><div class="alias">桃</div><div class="ds">自身缓冲 +1；已满时改为补查阅一条</div></div>
+          <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-steal"/></svg>临时调用</div><div class="alias">顺</div><div class="ds">顺走一张待处置卡或一件在册配备</div></div>
+        </div>
+        <div class="gear">
+          <div class="slot empty">空槽位 01</div>
+          <div class="slot empty">空槽位 02</div>
+        </div>
+        <div class="ops">
+          <div class="f"><label>处置对象</label><select disabled><option>—</option></select></div>
+          <button class="btn go lg" disabled>提交处置</button>
+          <span class="hint warn">这一份结算后操作台自动解锁</span>
+        </div>
+      </div>
+    </div></div>
+    <div class="col"><div class="feed"><div class="col-h"><h2>最近动态</h2><span class="sub">连锁逐层落记录</span></div>
+      <div class="tl"><ul>
+        <li><time>14:47</time><div class="tx"><span class="who">工位 J-11</span> 打出复核驳回（第 2 层），「团队复盘」恢复待结算</div></li>
+        <li><time>14:46</time><div class="tx"><span class="who">工位 A-07</span> 打出复核驳回（第 1 层），「团队复盘」本次未生效</div></li>
+        <li><time>14:45</time><div class="tx"><span class="who">工位 A-07</span> 发起「团队复盘」，按座位顺序逐份生效</div></li>
+        <li><time>14:44</time><div class="tx"><span class="who">工位 K-32</span> 的这一份「资源统筹」被复核驳回</div></li>
+      </ul></div>
+      <div class="chatbox">
+        <div class="chat-h"><span>协作聊天</span><span class="n">11 条</span></div>
+        <div class="chat-list">
+          <div class="m"><span class="a">工位 J-11</span><span class="b">我把上一层无懈掉了，这份救回来</span></div>
+          <div class="m"><span class="a">工位 A-07</span><span class="b">那你别怪我接着驳回</span></div>
+        </div>
+        <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+      </div>
+    </div></div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S6 弃牌
+     ========================================================= -->
+<div class="frame" id="s6" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip hold">顺位收尾 · 待弃置</span></div>
+    <div class="seg"><span class="k">需弃置</span><span class="v num">2 张</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">已选 1 / 2</span></div>
+  </div>
+  <div class="grid">
+    <div class="col"><div class="col-h"><h2>处置队列</h2><span class="sub">弃牌只影响自己</span></div>
+      <div class="queue">
+        <div class="q me"><div class="scan"></div><div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tagme">你</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div><div class="meta"><span>待处置 4 → 需 ≤ 2</span></div></div>
+        <div class="q"><div class="top"><span class="no">02</span><span class="nm">工位 F-19</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 2 / 3</span></div></div>
+        <div class="q"><div class="top"><span class="no">03</span><span class="nm">工位 K-32</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip low"></i></span><span class="hp">缓冲 1 / 3</span></div></div>
+      </div>
+    </div>
+    <div class="col"><div class="work">
+      <div class="stage">
+        <div class="idle">
+          <svg><use href="#i-sweep"/></svg>
+          <div class="big">顺位收尾 · 无待响应窗口</div>
+          <div>弃牌在下方工位区完成：待处置卡需弃到不超过剩余缓冲 <b class="mono">2</b> 张</div>
+        </div>
+        <div class="nextin"><svg><use href="#i-push"/></svg><span>还可以继续出牌：点<em style="font-style:normal;font-weight:600">继续处置</em>回到操作台，弃牌额度不占本顺位处置次数</span></div>
+      </div>
+      <div class="dock">
+        <div class="dock-h"><b>待处置卡</b><span class="mono">4 张 / 本顺位须 ≤ 2</span>
+          <span class="right">需弃置 <b class="mono">2</b> 张 · 已选 <b class="mono">1 / 2</b></span>
+        </div>
+        <div class="hand">
+          <div class="hc pick"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-budget"/></svg>预算追加</div><div class="alias">无中</div><div class="ds">自己补查两条待处置卡</div></div>
+          <div class="hc pick on"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-steal"/></svg>临时调用</div><div class="alias">顺</div><div class="ds">顺走一张待处置卡或一件在册配备</div></div>
+          <div class="hc pick"><div class="cat">基础</div><div class="nm"><svg><use href="#i-wine"/></svg>加急交办</div><div class="alias">酒</div><div class="ds">下一张追加需求缓冲 -2</div></div>
+          <div class="hc pick dim"><div class="cat">基础</div><div class="nm"><svg><use href="#i-shield"/></svg>风险兜底</div><div class="alias">闪</div><div class="ds">优先保留：受击时可响应</div></div>
+        </div>
+        <div class="guide"><span>→</span><span>点选要弃置的条目（可多选）；数量选够才能确认，弃牌不占处置额度</span></div>
+        <div class="gear">
+          <div class="slot fill"><div class="no">01</div><div class="nm"><svg><use href="#i-crossbow"/></svg>诸葛连弩</div><div class="ds">本顺位追加需求不限次数</div></div>
+          <div class="slot fill"><div class="no">02</div><div class="nm"><svg><use href="#i-armor"/></svg>复核护栏</div><div class="ds">每次受击缓冲最多 -1</div></div>
+        </div>
+        <div class="ops">
+          <button class="btn lg">继续处置</button>
+          <button class="btn go lg" disabled>确认弃置 2 张</button>
+          <span class="hint warn">未选够张数时确认按钮不可点</span>
+        </div>
+      </div>
+    </div></div>
+    <div class="col"><div class="feed"><div class="col-h"><h2>最近动态</h2><span class="sub">弃牌不推他人记录</span></div>
+      <div class="tl"><ul>
+        <li><time>14:50</time><div class="tx sys">工位 A-07 进入顺位收尾弃牌</div></li>
+        <li><time>14:49</time><div class="tx"><span class="who">工位 A-07</span> 对 工位 K-32 追加需求，缓冲 -1</div></li>
+        <li><time>14:48</time><div class="tx"><span class="who">工位 A-07</span> 依职能「开发」补查阅一条（本顺位第 2 次）</div></li>
+      </ul></div>
+      <div class="chatbox">
+        <div class="chat-h"><span>协作聊天</span><span class="n">14 条</span></div>
+        <div class="chat-list">
+          <div class="m"><span class="a">工位 K-32</span><span class="b">你弃牌前先把连弩效果用完啊</span></div>
+        </div>
+        <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+      </div>
+    </div></div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S7 结论
+     ========================================================= -->
+<div class="frame" id="s7" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">批次</span><span class="v mono">WB312</span></div>
+    <div class="seg"><span class="chip" style="border-color:var(--done-line);background:var(--done-wash);color:var(--done)">处置队列已收敛</span></div>
+    <div class="seg"><span class="k">结论停留</span><span class="v mono">5s</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">结论与响应窗口同一位置</span></div>
+  </div>
+  <div class="grid">
+    <div class="col"><div class="col-h"><h2>处置队列</h2><span class="sub">最终位次</span></div>
+      <div class="queue">
+        <div class="q me"><div class="top"><span class="no">01</span><span class="nm">工位 A-07</span><span class="tagme">你</span></div><div class="bar"><span class="pips"><i class="pip on"></i><i class="pip on"></i><i class="pip on"></i></span><span class="hp">缓冲 3 / 3</span></div><div class="meta"><span>职能 开发</span><span>最后留在队列</span></div></div>
+        <div class="q out"><div class="top"><span class="no">04</span><span class="nm">工位 D-08</span><span class="tag">退出 1</span></div><div class="meta"><span>职能 设计 · 缓冲 0</span></div></div>
+        <div class="q out"><div class="top"><span class="no">03</span><span class="nm">工位 K-32</span><span class="tag">退出 2</span></div><div class="meta"><span>职能 经理 · 缓冲 0</span></div></div>
+        <div class="q out"><div class="top"><span class="no">02</span><span class="nm">工位 F-19</span><span class="tag">退出 3</span></div><div class="meta"><span>职能 行政 · 缓冲 0</span></div></div>
+      </div>
+    </div>
+    <div class="col"><div class="work">
+      <!-- 结论与响应窗口同位置，版面不再整屏切换 -->
+      <div class="stage">
+        <div class="alert done">
+          <div class="ring"><svg width="44" height="44" viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--done-line)" stroke-width="3"/><circle cx="22" cy="22" r="18" fill="none" style="stroke:var(--done)" stroke-width="3" stroke-dasharray="113" stroke-dashoffset="0" stroke-linecap="round"/></svg><span class="n">✓</span></div>
+          <div>
+            <div class="lb">评审结论</div>
+            <h3>工位 A-07 最后留在处置队列</h3>
+            <p>结论停留 <em>5 秒</em>后自动回到登记态；期间可随时点「立即返回」。离席不折算结论。</p>
+          </div>
+          <div class="acts"><button class="btn lg">立即返回</button></div>
+        </div>
+        <div class="rank">
+          <div class="rk live"><div class="p">仍在队列</div><div class="n">工位 A-07</div><div class="s">职能 开发 · 缓冲 3</div></div>
+          <div class="rk"><div class="p">退出顺序 1</div><div class="n">工位 D-08</div><div class="s">职能 设计 · 缓冲 0</div></div>
+          <div class="rk"><div class="p">退出顺序 2</div><div class="n">工位 K-32</div><div class="s">职能 经理 · 缓冲 0</div></div>
+          <div class="rk"><div class="p">退出顺序 3</div><div class="n">工位 F-19</div><div class="s">职能 行政 · 缓冲 0</div></div>
+        </div>
+      </div>
+      <div class="dock lock">
+        <div class="dock-h"><b>待处置卡</b><span class="mono">2 张 / 上限 5</span>
+          <span class="right">批次已结束 · 工位只读</span>
+        </div>
+        <div class="hand">
+          <div class="hc"><div class="cat">基础</div><div class="nm"><svg><use href="#i-push"/></svg>追加需求</div><div class="alias">杀</div><div class="ds">本批最后一次提交：对 工位 F-19</div></div>
+          <div class="hc"><div class="cat">锦囊</div><div class="nm"><svg><use href="#i-rebut"/></svg>复核驳回</div><div class="alias">无懈</div><div class="ds">留到结束时不再有意义</div></div>
+        </div>
+        <div class="gear">
+          <div class="slot fill"><div class="no">01</div><div class="nm"><svg><use href="#i-crossbow"/></svg>诸葛连弩</div><div class="ds">本顺位追加需求不限次数</div></div>
+          <div class="slot fill"><div class="no">02</div><div class="nm"><svg><use href="#i-armor"/></svg>复核护栏</div><div class="ds">每次受击缓冲最多 -1</div></div>
+        </div>
+        <div class="ops"><span class="hint">结论期间不接收处置提交；返回后可直接开始下一批。</span></div>
+      </div>
+    </div></div>
+    <div class="col"><div class="feed"><div class="col-h"><h2>本批动态</h2><span class="sub">共 46 条 · 保留整场</span></div>
+      <div class="tl"><ul>
+        <li><time>15:04</time><div class="tx sys">评审结论：工位 A-07 最后留在处置队列</div></li>
+        <li><time>15:03</time><div class="tx"><span class="who">工位 F-19</span> 未提交风险兜底，「全域排查」命中缓冲 -1，退出评审</div></li>
+        <li><time>15:02</time><div class="tx"><span class="who">工位 A-07</span> 打出复核驳回（第 1 层），「集中质询」本次未生效</div></li>
+        <li><time>15:01</time><div class="tx"><span class="who">工位 K-32</span> 缓冲归零，退出处置队列</div></li>
+        <li><time>14:58</time><div class="tx sys">线上事故未命中 工位 D-08，顺延判定至 工位 F-19</div></li>
+      </ul></div>
+      <div class="chatbox">
+        <div class="chat-h"><span>协作聊天</span><span class="n">18 条</span></div>
+        <div class="chat-list">
+          <div class="m"><span class="a">工位 K-32</span><span class="b">这波断供太狠了</span></div>
+          <div class="m"><span class="a">工位 A-07</span><span class="b">下一批再战</span></div>
+        </div>
+        <div class="chat-in"><input placeholder="说点什么…"><button class="btn">发送</button></div>
+      </div>
+    </div></div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S8 卡牌图鉴
+     ========================================================= -->
+<div class="frame" id="s8" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">手册</span><span class="v">卡牌图鉴</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><nav class="navmini"><a href="#">迭代风险评审</a><a href="#" class="on">卡牌图鉴</a></nav></div>
+  </div>
+  <div class="codex">
+    <div class="tabs"><button class="btn">全部</button><button class="btn">基础</button><button class="btn">锦囊</button><button class="btn">配备</button></div>
+    <div class="cgrid">
+      <div class="cc"><div class="hd"><svg><use href="#i-push"/></svg><b>追加需求</b><span class="k">基础</span></div><div class="al">原型：杀 · 每顺位 1 次</div><div class="ds">指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减。</div><div class="sem">箭头向前 = 发起一次处置</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-shield"/></svg><b>风险兜底</b><span class="k">基础</span></div><div class="al">原型：闪</div><div class="ds">受击时响应，抵消本次缓冲扣减；不能主动打出。</div><div class="sem">盾牌与勾 = 挡下并撤回扣减</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-heal"/></svg><b>资源补位</b><span class="k">基础</span></div><div class="al">原型：桃</div><div class="ds">自身缓冲 +1；已满时改为补查阅一条。</div><div class="sem">心形与十字 = 恢复缓冲</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-wine"/></svg><b>加急交办</b><span class="k">基础</span></div><div class="al">原型：酒 · 每顺位 1 次</div><div class="ds">本顺位下一张追加需求缓冲 -2。</div><div class="sem">疾电符号 = 临时加倍</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-rebut"/></svg><b>复核驳回</b><span class="k">锦囊</span></div><div class="al">原型：无懈可击</div><div class="ds">锦囊生效前打出，抵消其中一份；可连锁，按层数奇偶裁定。</div><div class="sem">禁止圈 = 作废本次效果</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-query"/></svg><b>集中质询</b><span class="k">锦囊</span></div><div class="al">原型：南蛮入侵</div><div class="ds">按座位逐个问询，提交追加需求可规避，否则缓冲 -1。</div><div class="sem">多人加光芒 = 向全场发起质询</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-sweep"/></svg><b>全域排查</b><span class="k">锦囊</span></div><div class="al">原型：万箭齐发</div><div class="ds">按座位逐个问询，出示风险兜底可规避，否则缓冲 -1。</div><div class="sem">放射扫描 = 逐位排查</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-suspend"/></svg><b>暂停排期</b><span class="k">锦囊 · 延时</span></div><div class="al">原型：乐不思蜀</div><div class="ds">下个顺位判定：未通过则本顺位不补查阅、不提交处置。</div><div class="sem">暂停符 = 顺位停摆</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-cutoff"/></svg><b>资料断供</b><span class="k">锦囊 · 延时</span></div><div class="al">原型：兵粮寸断</div><div class="ds">下个顺位判定：未通过则该顺位不补查阅，处置照常。</div><div class="sem">封口容器加叉 = 领不到新条目</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-incident"/></svg><b>线上事故</b><span class="k">锦囊 · 延时</span></div><div class="al">原型：闪电</div><div class="ds">下个顺位判定：命中缓冲 -1，未命中顺延给下一位未挂者。</div><div class="sem">警示三角 = 延时危险</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-chain"/></svg><b>关联追责</b><span class="k">锦囊</span></div><div class="al">原型：铁索连环</div><div class="ds">选两名角色建立关联；任一方受属性扣减时同等传导给另一名。</div><div class="sem">双环相扣 = 传导</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-harvest"/></svg><b>资源统筹</b><span class="k">锦囊</span></div><div class="al">原型：五谷丰登</div><div class="ds">按座位顺序每人各领一条待处置卡。</div><div class="sem">麦穗与容器 = 轮流领取</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-crossbow"/></svg><b>诸葛连弩</b><span class="k">配备</span></div><div class="al">原型：诸葛连弩</div><div class="ds">本顺位追加需求不限次数，持续生效。</div><div class="sem">弩臂 = 连发</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-armor"/></svg><b>复核护栏</b><span class="k">配备</span></div><div class="al">近似：白银狮子</div><div class="ds">每次受击缓冲最多 -1。</div><div class="sem">栅栏 = 封顶</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-guard"/></svg><b>加急通道</b><span class="k">配备</span></div><div class="al">自创（一次性挡伤）</div><div class="ds">未使用兜底而受击时挡下一次并撤下。</div><div class="sem">盾形 = 挡一次</div></div>
+      <div class="cc"><div class="hd"><svg><use href="#i-twin"/></svg><b>合并呈报</b><span class="k">配备</span></div><div class="al">自创</div><div class="ds">可将两张待处置卡合并提交一次追加需求。</div><div class="sem">叠卡 = 合并</div></div>
+    </div>
+  </div>
+ </div>
+</div>
+
+<!-- =========================================================
+     S9 只读周报（伪装层）
+     ========================================================= -->
+<div class="frame" id="s9" data-view hidden>
+ <div class="shell">
+  <div class="rail">
+    <div class="seg"><span class="k">报表</span><span class="v">研发效能周报 · 2026-W48</span></div>
+    <div class="seg grow"></div>
+    <div class="seg"><span class="key mono" style="color:var(--ink-4);font-size:11px">Esc / ` 返回工作台</span></div>
+  </div>
+  <div class="decoy">
+    <h1>研发效能周报 · 2026-W48</h1>
+    <div class="sub">内部资料 · 请勿外传 · 数据口径以批次结算为准</div>
+    <div class="doccards">
+      <div class="dc"><div class="l">In Progress</div><div class="v">12</div><div class="d">较上周 +3</div></div>
+      <div class="dc"><div class="l">Blocked</div><div class="v">4</div><div class="d">较上周 -1</div></div>
+      <div class="dc"><div class="l">Closed</div><div class="v">27</div><div class="d">较上周 +9</div></div>
+      <div class="dc"><div class="l">Cycle Time</div><div class="v">3.4d</div><div class="d">中位数</div></div>
+    </div>
+    <table class="doc">
+      <tr><th>事项</th><th>负责人</th><th>状态</th><th style="text-align:right">剩余缓冲</th><th style="text-align:right">待处置</th></tr>
+      <tr><td>需求评审流水线接入指标看板</td><td>工位 A-07</td><td>进行中</td><td class="n">3</td><td class="n">5</td></tr>
+      <tr><td>结算规则一致性自检</td><td>工位 F-19</td><td>阻塞</td><td class="n">2</td><td class="n">3</td></tr>
+      <tr><td>文案禁用词巡检脚本</td><td>工位 K-32</td><td>进行中</td><td class="n">1</td><td class="n">1</td></tr>
+      <tr><td>响应窗口时序回归</td><td>工位 D-08</td><td>已关闭</td><td class="n">—</td><td class="n">—</td></tr>
+    </table>
+    <div class="sub" style="margin-top:14px">数据来源：批次结算日志（内存），进程结束即回收。</div>
+  </div>
+ </div>
+</div>
+
+<script>
+var tabs=document.querySelectorAll('.pbar [data-s]');
+function show(id){
+  tabs.forEach(function(b){b.classList.toggle('on',b.dataset.s===id)});
+  document.querySelectorAll('[data-view]').forEach(function(v){v.hidden=v.id!==id});
+  window.scrollTo(0,0);
+}
+tabs.forEach(function(b){b.onclick=function(){show(b.dataset.s)}});
+var mode=document.getElementById('mode');
+mode.onclick=function(){
+  var dark=document.documentElement.dataset.mode!=='dark';
+  document.documentElement.dataset.mode=dark?'dark':'light';
+  mode.textContent=dark?'切浅色':'切深色';
+};
+/* 聊天带折叠：默认展开，点标题收起，给动态列腾高度 */
+document.querySelectorAll('.chat-h').forEach(function(h){
+  h.onclick=function(){
+    var box=h.parentElement, off=box.dataset.fold==='on';
+    box.dataset.fold=off?'':'on';
+    box.querySelectorAll('.chat-list,.chat-in').forEach(function(el){el.hidden=!off});
+  };
+});
+</script>
+</body>
+</html>

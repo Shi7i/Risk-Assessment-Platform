@@ -663,8 +663,9 @@ const T = CFG.TEXT;
 {
   const batch = tag();
   const A = { ...(await join('甲', batch)).json, name: '甲' };
-  await act(A, batch, { type: 'set_bots', enabled: true });
-  await sleep(5600);   // 单人空位补齐：5 秒后补两个补齐席位并自动起局
+  await act(A, batch, { type: 'add_bot' });
+  await act(A, batch, { type: 'add_bot' });
+  await act(A, batch, { type: 'start' });
   let observed = 0, consistent = 0, spins = 0, done = false;
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline && !done) {
@@ -809,7 +810,7 @@ async function pushWithWine(room, A, B, needArmor) {
 
   const frame = pd => ({
     batchId: 'WBR', version: 1, phase: 'playing', turnIndex: 0, playsLeft: 2, winner: null,
-    serverTime: Date.now(), botsEnabled: false, hostId: 'p1', soloTimerEndsAt: 0, pending: pd,
+    serverTime: Date.now(), hostId: 'p1', pending: pd,
     seats: [
       { id: 'p1', name: '甲', hp: 3, alive: true, handCount: 3, bot: false, duty: null, dutyChoice: null, equip: [] },
       { id: 'p2', name: '乙', hp: 3, alive: true, handCount: 3, bot: false, duty: null, dutyChoice: null, equip: [] }

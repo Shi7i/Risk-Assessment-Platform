@@ -38,6 +38,8 @@ const MASS_NEED = { query: 'push', sweep: 'shield' };
 const GROUP_BUFF = new Set(['harvest', 'retro']);
 // 延时锦囊：目标顺位开始判定时才可被驳回
 const DELAY_TRICK = new Set(['suspend', 'incident', 'cutoff']);
+// 延时判定生效概率：对齐原型牌堆（乐不思蜀 / 兵粮寸断约 3/4，闪电为黑桃 2~9 共 8 张 / 标准 108 张）
+const DELAY_RATE = { suspend: 0.75, cutoff: 0.75, incident: 8 / 108 };
 const DUTY_KEYS = Object.keys(T.roles || {});
 const EQUIP_KEYS = Object.keys(T.equips || {});
 
@@ -125,12 +127,11 @@ function makeRoom(id) {
     id, players: new Map(), seats: [], phase: 'lobby', turnIndex: 0,
     playsLeft: 0, playsUsed: 0, winner: null, version: 0, log: [],
     streams: new Set(), createdAt: now(), startedAt: 0,
-    soloTimer: null, soloTimerEndsAt: 0, resetTimer: null,
+    resetTimer: null,
     // 受击响应窗口：房间级唯一状态 + 唯一句柄，不并存
     pending: null, pendingTimer: null, pendingDeadline: 0,
     discard: null,   // 顺位结束前的弃牌待选：{ playerId, count }
-    chat: [],   // 房间内协作聊天，只存内存，保留最近 100 条
-    botsEnabled: G.botsEnabled !== false
+    chat: []   // 房间内协作聊天，只存内存，保留最近 100 条
   };
 }
 
@@ -167,9 +168,7 @@ function publicState(room, viewerId) {
     wineLeft: isMine ? (me.turnFlags?.wineUsed ? 0 : 1) : 0,
     winner: room.winner,
     serverTime: now(),
-    botsEnabled: room.botsEnabled,
     hostId: hostIdOf(room),
-    soloTimerEndsAt: room.soloTimer ? room.soloTimerEndsAt : 0,
     // 受击响应窗口：只下发归属、本次扣减点数与截止时刻；serverTime 用顶层既有字段
     pending: room.pending
       ? {
@@ -263,7 +262,7 @@ function resetToLobby(room) {
     p.duty = null;
     p.incident = false;
     p.suspended = false;
-    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false;
+    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false; p.skipPlay = false;
     p.chainedWith = null;
     if (!p.bot) p.lastSeen = stamp;   // 给全场一个完整回收窗口，回登记页同帧不误踢
   }
@@ -363,7 +362,7 @@ function resolveIncident(room, me) {
   const fromId = me.incidentFrom;
   me.incident = false;
   me.incidentFrom = null;
-  if (Math.random() < 0.5) {
+  if (Math.random() < DELAY_RATE.incident) {
     me.hp = Math.max(0, me.hp - 1);
     log(room, `线上事故在 ${me.name} 的顺位开始命中，缓冲 -1`, me.id);
     if (me.hp === 0) {
@@ -424,7 +423,7 @@ function resolveOneDelay(room, me, t) {
   } else if (t === 'cutoff') {
     me.cutoff = false;
     me.cutoffFrom = null;
-    if (Math.random() < 0.5) {
+    if (Math.random() < DELAY_RATE.cutoff) {
       // 只断本顺位的补查阅，处置照常；标记留在顺位级由 prepareTurn 消费，
       // 之后再判同人身上的其余延时标记，不因断供而跳过判定链
       me.skipDraw = true;
@@ -435,13 +434,13 @@ function resolveOneDelay(room, me, t) {
   } else if (t === 'suspend') {
     me.suspended = false;
     me.suspendFrom = null;
-    if (Math.random() < 0.5) {
+    if (Math.random() < DELAY_RATE.suspend) {
+      // 对齐原型乐不思蜀：只跳过处置阶段，补查阅照常进行，随后由 startPlayingTurn 收尾
+      me.skipPlay = true;
       log(room, T.notes.suspendHit.replace(/\{name\}/g, me.name), me.id);
-      broadcast(room);
-      advanceTurn(room);   // 不摸牌、不 prepareTurn，直接移交下一顺位
-      return false;
+    } else {
+      log(room, T.notes.suspendPass.replace(/\{name\}/g, me.name), me.id);
     }
-    log(room, T.notes.suspendPass.replace(/\{name\}/g, me.name), me.id);
   }
   enterDelayStage(room, me);   // 继续检查下一个标记，全部过完再摸牌
   return true;
@@ -451,6 +450,12 @@ function resolveOneDelay(room, me, t) {
 function startPlayingTurn(room, me) {
   const p = prepareTurn(room);
   if (!p) return;
+  if (p.skipPlay) {
+    // 暂停排期命中：补查阅已照常完成，跳过本顺位处置，直接进入弃牌检查 / 移交
+    p.skipPlay = false;
+    endTurnOrDiscard(room);
+    return;
+  }
   broadcast(room);
   if (p.bot) scheduleBot(room, p);
 }
@@ -1093,18 +1098,54 @@ function applyIntent(room, p, intent) {
     return { status: 200, ok: true };
   }
 
-  // 房间级偏好：仅大厅、仅房主、仅布尔值；同值重复拨动幂等（不重挂计时器）
-  if (type === 'set_bots') {
+  // 人机席位管理：仅大厅、仅房主；手动添加、改名、选职位、移除
+  if (type === 'add_bot') {
     if (!p) return { status: 401, error: 'UNAUTHORIZED' };
     if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
     if (hostIdOf(room) !== p.id) return { status: 403, error: 'NOT_HOST' };
-    if (typeof intent.enabled !== 'boolean') return { status: 400, error: 'BAD_VALUE' };
-    if (room.botsEnabled !== intent.enabled) {
-      room.botsEnabled = intent.enabled;
-      armSoloTimer(room);
-      log(room, intent.enabled ? (T.bots?.logOn || '单人空位补齐已启用') : (T.bots?.logOff || '单人空位补齐已停用'), p.id);
-      broadcast(room);
+    if (room.players.size >= G.maxPlayers) return { status: 409, error: 'ROOM_FULL' };
+    const bot = addBot(room);
+    log(room, `${p.name} 添加人机「${bot.name}」`, p.id);
+    broadcast(room);
+    return { status: 200, ok: true };
+  }
+
+  if (type === 'rename_bot' || type === 'set_bot_duty' || type === 'remove_bot') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
+    if (hostIdOf(room) !== p.id) return { status: 403, error: 'NOT_HOST' };
+    const bot = room.players.get(intent.botId);
+    if (!bot || !bot.bot) return { status: 400, error: 'BAD_TARGET' };
+    if (type === 'rename_bot') {
+      const name = String(intent.name ?? '').trim();
+      if (!name || name.length > 24) return { status: 400, error: 'BAD_NAME' };
+      if (bot.name !== name) {
+        const old = bot.name;
+        bot.name = name;
+        log(room, `${p.name} 将人机「${old}」改名为「${name}」`, p.id);
+        broadcast(room);
+      }
+      return { status: 200, ok: true };
     }
+    if (type === 'set_bot_duty') {
+      if (intent.duty !== null && intent.duty !== undefined && intent.duty !== '' && !DUTY_KEYS.includes(intent.duty))
+        return { status: 400, error: 'BAD_VALUE' };
+      const want = validDuty(intent.duty);
+      if (bot.dutyChoice !== want) {
+        bot.dutyChoice = want;
+        log(room, want
+          ? `${p.name} 将人机「${bot.name}」的职位设为「${dutyName(want)}」`
+          : `人机「${bot.name}」的职位改为由批次安排`, p.id);
+        broadcast(room);
+      }
+      return { status: 200, ok: true };
+    }
+    const old = bot.name;
+    const oldIdx = room.seats.indexOf(bot.id);
+    room.players.delete(bot.id);
+    if (oldIdx >= 0) room.seats.splice(oldIdx, 1);
+    log(room, `${p.name} 移除人机「${old}」`, p.id);
+    broadcast(room);
     return { status: 200, ok: true };
   }
 
@@ -1156,7 +1197,6 @@ function applyIntent(room, p, intent) {
     room.players.delete(p.id);
     room.seats.splice(oldIdx, 1);
     cancelResetTimer(room);
-    cancelSoloTimer(room);
     if (!hostIdOf(room)) {   // 已无真人：即时回收，不等 250ms 巡检
       cancelPending(room);
       closeStreams(room);
@@ -1426,7 +1466,6 @@ function applyIntent(room, p, intent) {
 }
 
 function start(room) {
-  cancelSoloTimer(room);
   cancelResetTimer(room);   // 防御性：重开后任何残留的回登记回调都必须失效
   cancelPending(room);      // 防御性：重开必须从零状态起，不继承上一次的等待窗口
   const ids = room.seats.slice();
@@ -1448,7 +1487,7 @@ function start(room) {
     p.turnFlags = {};
     p.incident = false;
     p.suspended = false;
-    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false;
+    p.cutoff = false; p.cutoffFrom = null; p.skipDraw = false; p.skipPlay = false;
     p.chainedWith = null;
     p.hp = maxHpFor(p);   // 行政起始缓冲 4 点，其余 3 点
     p.hand = [];
@@ -1472,7 +1511,7 @@ function addBot(room) {
     id, name: '工位 ' + CODE[Math.floor(Math.random() * CODE.length)] + '-' + (10 + Math.floor(Math.random() * 89)),
     token: null, duty: null, dutyChoice: null, equip: [], turnFlags: {},
     hp: G.maxHp, hand: [], alive: true,
-    incident: false, suspended: false, cutoff: false, cutoffFrom: null, skipDraw: false, chainedWith: null,
+    incident: false, suspended: false, cutoff: false, cutoffFrom: null, skipDraw: false, skipPlay: false, chainedWith: null,
     connected: true, bot: true, lastSeen: now()
   };
   room.players.set(id, p);
@@ -1603,26 +1642,6 @@ function scheduleBotResponse(room, pd) {
   }, 900);
 }
 
-function cancelSoloTimer(room) {
-  if (room.soloTimer) { clearTimeout(room.soloTimer); room.soloTimer = null; }
-  room.soloTimerEndsAt = 0;
-}
-
-// 唯一入口：任何影响「单人是否自动补齐」的变化都走这里，保证至多一个挂起计时器
-function armSoloTimer(room) {
-  cancelSoloTimer(room);
-  if (!room.botsEnabled || room.phase !== 'lobby' || room.players.size !== 1) return;
-  room.soloTimerEndsAt = now() + G.soloDelaySec * 1000;
-  room.soloTimer = setTimeout(() => {
-    room.soloTimer = null;
-    room.soloTimerEndsAt = 0;
-    if (room.phase !== 'lobby' || !room.botsEnabled || room.players.size !== 1) return;
-    for (let i = 0; i < G.soloBots; i++) addBot(room);
-    log(room, T.bots?.logDone || '空位补齐完成');
-    start(room);
-  }, G.soloDelaySec * 1000);
-}
-
 // 大厅里超过 SEAT_TTL 没有心跳的登记视为失联（关页面 / 换浏览器留下的僵尸座位）。
 // 只在 lobby 回收，playing/over 不踢人，避免 SSE 抖动误伤正在处置的人。
 function reapStaleSeats(room, t = now()) {
@@ -1631,8 +1650,6 @@ function reapStaleSeats(room, t = now()) {
   if (!stale.length) return 0;
   for (const p of stale) room.players.delete(p.id);
   room.seats = room.seats.filter(id => room.players.has(id));
-  // 回收后不自动重挂单人计时：剩下的人可自行重新启用开关（完整 5s），不会突然起局
-  cancelSoloTimer(room);
   log(room, `已释放 ${stale.length} 个失联登记`);
   broadcast(room);
   return stale.length;
@@ -1655,7 +1672,6 @@ function joinRoom(name, batchId, dutyChoice = null) {
   room.players.set(playerId, p);
   room.seats.push(playerId);
   log(room, `${name} 加入协作`, p.id);
-  armSoloTimer(room);   // 第 2 人加入只取消挂起计时，不自动起局（房主点「开始评审」才起）
   broadcast(room);
   return { status: 200, body: { batchId: id, playerId, token } };
 }

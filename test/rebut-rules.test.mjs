@@ -68,7 +68,7 @@ check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length ==
 // ---------- R3 延时判定时驳回 ----------
 {
   check('R3 延时集合齐备（suspend/incident）',
-    /const DELAY_TRICK = new Set\(\['suspend', 'incident'\]\)/.test(src));
+    /const DELAY_TRICK = new Set\(\['suspend', 'incident', 'cutoff'\]\)/.test(src));
   check('R3 打出时不开窗（延时牌不在单体驳回集合，走独立 resolveCard 分支）',
     /t === 'incident'/.test(src) && /t === 'suspend'/.test(src)
       && /target\.incidentFrom = p\.id/.test(src) && /target\.suspendFrom = p\.id/.test(src));

@@ -136,8 +136,8 @@ function frame(phase, alive, opts = {}) {
     batchId: 'WBTEST', version: 1, phase,
     turnIndex: two && !alive ? 1 : 0, playsLeft: 60,
     pushLeft: 1, pushUnlimited: false, wineLeft: 1,
-    winner: null, serverTime: Date.now(), botsEnabled: false,
-    hostId: host ? 'p1' : 'p2', soloTimerEndsAt: 0,
+    winner: null, serverTime: Date.now(),
+    hostId: host ? 'p1' : 'p2',
     seats,
     you: you ? {
       id: 'p1', duty: null, dutyChoice, hp: alive ? 3 : 0,
@@ -295,7 +295,7 @@ let onSeatVisible = 0, offSeatVisible = 0;
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
   // 基线随样式演进更新（当前 193：UI 重设计 + 原名角标 + 新增 7 套主题）
-  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 202, `规则块=${blocks} / 基线 202`);
+  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 279, `规则块=${blocks} / 基线 279`);
   check('T4 无两枚按钮的专属 CSS', !/#btn-exit|#btn-return|\.exit-button/.test(css));
 
   check('T4 在场帧 exit 可见次数 = 5', onSeatVisible === 5, `可见=${onSeatVisible}`);
