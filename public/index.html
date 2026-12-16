@@ -53,127 +53,144 @@
   <symbol id="i-insight" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v2M5 5l1.5 1.5M19 5l-1.5 1.5"/></symbol>
 </svg>
 
-<div id="app">
-  <div class="layout">
-    <aside class="sidebar">
-      <div class="brand"><b>内部评审</b><span>处置队列 / 只读视图</span></div>
-      <nav class="nav">
-        <a href="#">概览</a><a href="#">迭代跟踪</a><a href="#">缺陷清单</a><a href="#">构建与部署</a>
-        <div class="group">评审</div>
-        <a class="active" href="#" id="nav-board">迭代风险评审</a><a href="#" id="nav-codex">卡牌图鉴</a><a href="#">资源使用统计</a>
-      </nav>
-      <div class="side-foot">批次仅在本次进程内有效</div>
-    </aside>
-
-    <main class="main">
-      <div class="topbar">
-        <span>内部看板 / 文档质检 / <b>迭代风险评审</b></span>
-        <span class="who"><span id="top-batch">批次 —</span> · <span id="top-name">未登记</span> · <span class="key">Esc / ` 切换只读视图</span></span>
+<div id="app" class="app">
+  <div class="frame">
+    <div class="shell">
+      <!-- 顶部状态轨：批次 / 阶段 / 顺位 / 视图切换 / 操作 -->
+      <div class="rail">
+        <div class="seg"><span class="k">批次</span><span class="v mono" id="top-batch">批次 —</span></div>
+        <div class="seg"><span class="chip" id="phase-chip"><span id="phase-label">待登记</span></span></div>
+        <div class="seg"><span class="k">当前顺位</span><span class="v" id="turn-label">—</span></div>
+        <div class="seg"><span class="k">协作者</span><span class="v" id="top-name">未登记</span></div>
+        <div class="seg grow"></div>
+        <div class="seg"><nav class="navmini"><a href="#" class="active" id="nav-board">迭代风险评审</a><a href="#" id="nav-codex">卡牌图鉴</a></nav></div>
+        <div class="seg"><div class="head-actions"><button id="btn-start" class="btn primary" hidden>开始评审</button><button id="btn-return" class="btn" hidden>立即返回</button><button id="btn-exit" class="btn" hidden>离开本批</button><button id="btn-theme" class="btn" title="切换界面外观">外观：浅色</button></div></div>
       </div>
-      <div class="wrap">
-        <div class="pagehead">
-          <div><h1>迭代风险评审</h1><div class="meta">当前批次 <span id="batch-label">—</span> · 处置队列 <span id="phase-label">待登记</span> · 当前顺位 <span id="turn-label">—</span></div></div>
-          <div class="head-actions"><button id="btn-start" class="btn primary" hidden>开始评审</button><button id="btn-return" class="btn" hidden>立即返回</button><button id="btn-exit" class="btn" hidden>离开本批</button><button id="btn-theme" class="btn" title="切换界面外观">外观：浅色</button></div>
-        </div>
 
-        <div id="notice" class="notice" hidden></div>
+      <div id="notice" class="notice" hidden></div>
 
-        <div id="lobby" class="block">
-          <h2>登记 <span>填写工位名后进入批次</span></h2>
-          <div class="join-row">
-            <label class="field">工位名 <input id="input-name" maxlength="24" autocomplete="off" placeholder="例如：工位 A-07"></label>
-            <label class="field">批次号 <input id="input-batch" maxlength="6" autocomplete="off" placeholder="WB312"></label>
-            <button id="btn-enter" class="btn primary">进入</button>
-          </div>
-          <div class="join-row join-duty" id="duty-row">
-            <label class="field">工位职能意向 <select id="input-duty"><option value="">由批次安排</option></select></label>
-            <span class="duty-hint" id="duty-hint">可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。</span>
-          </div>
-          <div class="join-opt" id="bots-row" data-mode="editable">
-            <label class="opt-field">
-              <input type="checkbox" id="input-bots" class="opt-check" checked>
-              <span>单人空位补齐</span>
-            </label>
-            <span class="opt-state" id="bots-state">已启用</span>
-            <span class="opt-desc" id="bots-desc">单人登记后，自动补齐空位并进入处置队列。</span>
-            <span class="tag wait" id="bots-tag" hidden>已锁定</span>
-          </div>
-          <div class="opt-banner" id="bots-banner" hidden>
-            <span id="bots-count" class="opt-count">5</span><span id="bots-banner-text">秒后自动补齐空位并进入处置队列；如需等待协作者加入，可停用此项。</span>
-            <span id="bots-banner-sub" class="opt-sub" hidden></span>
-          </div>
-          <div class="join-sub"><span id="invite-text">邀请地址复制给同一局域网的协作者</span> <button id="btn-copy" class="btn">复制邀请地址</button> <button id="btn-newbatch" class="btn">换一批次</button></div>
-        </div>
-
-        <div id="board" hidden>
-          <div class="turn-banner" id="turn-banner" hidden>
-            <div class="tb-main"><span class="tb-flag">当前顺位</span><span class="tb-text" id="turn-banner-text">—</span></div>
-            <div class="tb-actions"></div>
-          </div>
-
-          <div class="cards" id="cards"></div>
-
-          <div id="pending" class="block response-band" hidden>
-            <h2><b id="pending-title">追加需求待响应</b> <span id="pending-count"></span></h2>
-            <div class="play-row">
-              <span class="hint" id="pending-text"></span>
-              <button id="btn-shield-use" class="btn" hidden>使用风险兜底</button>
-              <button id="btn-shield-skip" class="btn" hidden>放弃本次</button>
+      <div class="shell-body">
+        <div class="main">
+          <div id="lobby" class="join">
+            <div class="pane">
+              <h3>进入处置队列</h3>
+              <p class="lead">填写工位名后进入批次；同批次内按登记顺序安排顺位。当前批次 <b id="batch-label">—</b></p>
+              <div class="join-row">
+                <label class="field">工位名 <input id="input-name" maxlength="24" autocomplete="off" placeholder="例如：工位 A-07"></label>
+                <label class="field">批次号 <input id="input-batch" maxlength="6" autocomplete="off" placeholder="WB312"></label>
+                <button id="btn-enter" class="btn primary">进入</button>
+              </div>
+              <div class="join-row join-duty" id="duty-row">
+                <label class="field">工位职能意向 <select id="input-duty"><option value="">由批次安排</option></select></label>
+                <span class="duty-hint" id="duty-hint">可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。</span>
+              </div>
+              <div class="join-sub"><span id="invite-text">邀请地址复制给同一局域网的协作者</span> <button id="btn-copy" class="btn">复制邀请地址</button> <button id="btn-newbatch" class="btn">换一批次</button></div>
             </div>
-          </div>
-          <div class="block board-main">
-            <h2>待处置卡 <span id="plays-meta">本顺位额度 —</span> <span id="hand-meta">剩余缓冲 —</span></h2>
-            <div class="play-row" id="discard-row" hidden>
-              <span class="hint" id="discard-hint">本顺位结束前需弃置 — 张</span>
-              <button id="btn-discard" class="btn primary" disabled>确认弃置</button>
-            </div>
-            <div id="hand" class="hand"></div>
-            <p class="guide-line" id="guide-line" hidden><span class="g-mark">→</span><span id="guide-text"></span></p>
-            <div class="equip-row" id="equip-row"></div>
-            <div class="play-row">
-              <label class="field">处置对象 <select id="target-select"></select></label>
-              <label class="field" id="chain2-field" hidden>关联另一名 <select id="chain2-select"></select></label>
-              <label class="field" id="scope-field" hidden>处置范围 <select id="scope-select"><option value="any">随机</option><option value="hand">待处置卡</option><option value="equip">在册配备</option></select></label>
-              <label class="field" id="equip-pick-field" hidden>指定配备 <select id="equip-pick-select"></select></label>
-              <button id="btn-merge" class="btn" hidden>合并呈报</button>
-              <button id="btn-play" class="btn primary" disabled>提交处置</button>
-              <button id="btn-end" class="btn" hidden>结束当前顺位</button>
-              <span class="hint" id="play-hint">先选一张待处置卡</span>
+            <div class="pane">
+              <div class="pane-h"><h3>本批席位</h3><button id="btn-add-bot" class="btn" hidden>添加人机</button></div>
+              <p class="lead">重复意向按登记先后安排，未选或撞车的由批次补齐。</p>
+              <div class="seats" id="lobby-seats"><div class="seat empty"><span class="vac">暂无协作者登记</span></div></div>
             </div>
           </div>
 
-          <div class="block board-side">
-            <h2>协作者 <span>在队列中的工位</span></h2>
-            <div id="players" class="players"></div>
+          <div id="codex" class="block codex" hidden>
+            <div class="codex-tabs">
+              <button class="btn on" data-codex="all">全部</button><button class="btn" data-codex="basic">基础</button><button class="btn" data-codex="func">锦囊</button><button class="btn" data-codex="equip">配备</button>
+            </div>
+            <div class="codex-hint">图标与类别文字双编码，不只靠颜色区分；每张卡的效果见其下方说明。</div>
+            <div class="codex-grid" id="codex-grid"></div>
+          </div>
+
+          <div id="board" hidden>
+            <div class="cards" id="cards"></div>
+
+            <div class="col-queue">
+              <h2>协作者 <span>在队列中的工位</span></h2>
+              <div id="players" class="players"></div>
+            </div>
+
+            <section class="work">
+              <!-- 交互槽：待响应窗口与评审结论固定在这一块 -->
+              <div class="stage" id="stage">
+                <div class="turn-banner" id="turn-banner" hidden>
+                  <div class="tb-main"><span class="tb-flag">当前顺位</span><span class="tb-text" id="turn-banner-text">—</span></div>
+                </div>
+                <div id="pending" class="block response-band" hidden>
+                  <div class="ring" aria-hidden="true">
+                    <svg width="44" height="44" viewBox="0 0 44 44">
+                      <circle cx="22" cy="22" r="18" fill="none" class="ring-track" stroke-width="3"/>
+                      <circle id="pending-ring-bar" cx="22" cy="22" r="18" fill="none" class="ring-bar" stroke-width="3" stroke-dasharray="113" stroke-dashoffset="0" stroke-linecap="round"/>
+                    </svg>
+                    <span class="n" id="pending-ring-num"></span>
+                  </div>
+                  <div class="response-body">
+                    <h2><b id="pending-title">追加需求待响应</b> <span id="pending-count"></span></h2>
+                    <div class="play-row">
+                      <span class="hint" id="pending-text"></span>
+                      <button id="btn-shield-use" class="btn" hidden>使用风险兜底</button>
+                      <button id="btn-dying-wine" class="btn" hidden>使用加急交办</button>
+                      <button id="btn-shield-skip" class="btn" hidden>放弃本次</button>
+                    </div>
+                    <div class="play-row" id="harvest-row" hidden></div>
+                  </div>
+                </div>
+                <div class="idle" id="stage-idle">
+                  <svg class="ic"><use href="#i-suspend"/></svg>
+                  <div class="big">当前无待响应窗口</div>
+                  <div>响应窗口与评审结论都固定出现在这一区域，底部工位始终可用</div>
+                </div>
+                <div class="concl" id="stage-concl" hidden>
+                  <div class="lb">评审结论</div>
+                  <h3 id="stage-concl-title">—</h3>
+                  <p>结论停留片刻后自动回到登记区；期间可随时点右上「立即返回」。离席不折算结论。</p>
+                </div>
+              </div>
+
+              <!-- 底部常驻工位：待处置卡 / 引导 / 弃置 / 配备 / 操作台 -->
+              <div class="dock" id="dock">
+                <div class="dock-h"><h2>待处置卡 <span id="plays-meta">本顺位额度 —</span> <span id="hand-meta">剩余缓冲 —</span></h2></div>
+                <div id="hand" class="hand"></div>
+                <p class="guide-line" id="guide-line" hidden><span class="g-mark">→</span><span id="guide-text"></span></p>
+                <div class="discard-row" id="discard-row" hidden>
+                  <span class="hint" id="discard-hint">本顺位结束前需弃置 — 张</span>
+                  <button id="btn-resume" class="btn">继续处置</button>
+                  <button id="btn-discard" class="btn primary" disabled>确认弃置</button>
+                </div>
+                <div class="equip-row" id="equip-row"></div>
+                <div class="play-row">
+                  <label class="field">处置对象 <select id="target-select"></select></label>
+                  <label class="field" id="chain2-field" hidden>关联另一名 <select id="chain2-select"></select></label>
+                  <label class="field" id="scope-field" hidden>处置范围 <select id="scope-select"><option value="any">随机</option><option value="hand">待处置卡</option><option value="equip">在册配备</option></select></label>
+                  <label class="field" id="equip-pick-field" hidden>指定配备 <select id="equip-pick-select"></select></label>
+                  <button id="btn-merge" class="btn" hidden>合并呈报</button>
+                  <button id="btn-play" class="btn primary" disabled>提交处置</button>
+                  <button id="btn-end" class="btn" hidden>结束当前顺位</button>
+                  <span class="hint" id="play-hint">先选一张待处置卡</span>
+                </div>
+              </div>
+            </section>
           </div>
         </div>
 
-        <div id="codex" class="block" hidden>
-          <h2>卡牌图鉴 <span>按机制语义绘制 · 深浅主题自动跟随</span></h2>
-          <div class="codex-tabs">
-            <button class="btn on" data-codex="all">全部</button><button class="btn" data-codex="basic">基础</button><button class="btn" data-codex="func">锦囊</button><button class="btn" data-codex="equip">配备</button>
+        <div class="resizer" id="resizer" title="拖拽调整右侧栏宽度"></div>
+        <aside class="rightbar" id="rightbar" data-chat="closed">
+          <div class="rblock rblock-half"><h3>最近动态</h3><div id="activity" class="activity"></div></div>
+          <div class="rblock rblock-half rblock-chat">
+            <div class="chat-fold" id="chat-fold"><b>协作聊天</b><span id="chat-fold-hint">点击展开</span></div>
+            <h3>协作聊天</h3>
+            <div id="chat" class="chat"></div>
+            <div class="chat-input">
+              <input id="chat-input" type="text" maxlength="100" placeholder="说点什么…" autocomplete="off">
+              <button id="btn-chat" class="btn">发送</button>
+            </div>
           </div>
-          <div class="codex-hint">图标与类别文字双编码，不只靠颜色区分；每张卡的效果见其下方说明。</div>
-          <div class="codex-grid" id="codex-grid"></div>
-        </div>
+        </aside>
       </div>
-    </main>
-
-    <div class="resizer" id="resizer" title="拖拽调整右侧栏宽度"></div>
-    <aside class="rightbar" id="rightbar" data-chat="closed">
-      <div class="rblock rblock-half"><h3>最近动态</h3><div id="activity" class="activity"></div></div>
-      <div class="rblock rblock-half rblock-chat">
-        <div class="chat-fold" id="chat-fold"><b>协作聊天</b><span id="chat-fold-hint">点击展开</span></div>
-        <h3>协作聊天</h3>
-        <div id="chat" class="chat"></div>
-        <div class="chat-input">
-          <input id="chat-input" type="text" maxlength="100" placeholder="说点什么…" autocomplete="off">
-          <button id="btn-chat" class="btn">发送</button>
-        </div>
-      </div>
-    </aside>
+    </div>
   </div>
 </div>
+
+<div id="toast" class="toast" hidden></div>
 
 <div id="decoy-layer" hidden>
   <div class="layout">

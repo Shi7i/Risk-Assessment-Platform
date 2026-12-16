@@ -1,4 +1,4 @@
-// 陪练开关端到端回归：零依赖，服务需已在 8792 启动
+// 人机席位管理端到端回归：零依赖，服务需已在 8792 启动
 // node test/bots-switch.test.mjs
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,97 +46,92 @@ async function act(i, body) {
 const r0 = await fetch(`${BASE}/api/health`).catch(() => null);
 if (!r0 || !r0.ok) { console.error('服务未启动：' + BASE); process.exit(1); }
 
-// T1 默认启用：单人 5s 后 3 人进入 playing，且倒计时下发
+// T1 单人不再自动补齐：等 5.6s 仍停留大厅且仅 1 席
 {
   const a = await join('T1', tag());
   const s0 = await state(a);
-  check('T1 默认启用', s0.botsEnabled === true && s0.phase === 'lobby');
-  check('T1 倒计时已下发', s0.soloTimerEndsAt > s0.serverTime && s0.soloTimerEndsAt - s0.serverTime > 4000);
+  check('T1 单人进入大厅', s0.phase === 'lobby' && s0.seats.length === 1);
+  check('T1 已移除自动补齐字段', !('botsEnabled' in s0) && !('soloTimerEndsAt' in s0));
   await sleep(5600);
   const s1 = await state(a);
-  check('T1 5s 后自动补齐', s1.phase === 'playing' && s1.seats.length === 3 && s1.seats.filter(p => p.bot).length === 2,
+  check('T1 5.6s 后仍为单人 lobby、0 补齐',
+    s1.phase === 'lobby' && s1.seats.length === 1 && s1.seats.every(p => !p.bot),
     `phase=${s1.phase} seats=${s1.seats.length}`);
   globalThis.__t1 = a;
 }
 
-// T2 停用：取消挂起计时，等 6s 仍单人 lobby，0 补齐
+// T2 旧开关意图已移除
 {
-  const b = await join('T2', tag());
-  const r = await act(b, { type: 'set_bots', enabled: false });
-  check('T2 停用受理', r.status === 200);
-  const s0 = await state(b);
-  check('T2 计时已取消', s0.botsEnabled === false && s0.soloTimerEndsAt === 0);
-  await sleep(6200);
-  const s1 = await state(b);
-  check('T2 6s 后仍停留 lobby 且无补齐', s1.phase === 'lobby' && s1.seats.length === 1,
-    `phase=${s1.phase} seats=${s1.seats.length}`);
-  globalThis.__t2 = b;
+  const a = globalThis.__t1;
+  const r = await act(a, { type: 'set_bots', enabled: true });
+  check('T2 set_bots 意图已移除', r.status === 400 && r.json.error === 'BAD_INTENT', `${r.status}/${r.json.error}`);
 }
 
-// T3 拨回启用：重挂全新完整 5s（3s 时不起局，5.6s 后起局）
+// T3 房主手动添加 / 改名 / 选职位 / 移除
 {
-  const b = globalThis.__t2;
-  const r = await act(b, { type: 'set_bots', enabled: true });
-  check('T3 拨回启用受理', r.status === 200);
-  const s0 = await state(b);
-  check('T3 重挂完整 5s', s0.soloTimerEndsAt - s0.serverTime > 4000,
-    `remain=${s0.soloTimerEndsAt - s0.serverTime}ms`);
-  await sleep(3000);
-  const sMid = await state(b);
-  check('T3 3s 时仍 lobby（不续残秒）', sMid.phase === 'lobby');
-  await sleep(2700);
-  const s1 = await state(b);
-  check('T3 5.7s 后进入 playing', s1.phase === 'playing' && s1.seats.length === 3,
-    `phase=${s1.phase} seats=${s1.seats.length}`);
+  const a = globalThis.__t1;
+  const add = await act(a, { type: 'add_bot' });
+  let s = await state(a);
+  const bot = s.seats.find(p => p.bot);
+  check('T3 添加人机', add.status === 200 && s.seats.length === 2 && !!bot);
+  const ren = await act(a, { type: 'rename_bot', botId: bot.id, name: ' 测试人机 ' });
+  s = await state(a);
+  check('T3 改名成功并去空格', ren.status === 200 && s.seats.find(p => p.id === bot.id)?.name === '测试人机');
+  const badRen = await act(a, { type: 'rename_bot', botId: bot.id, name: '   ' });
+  check('T3 空名被拒', badRen.status === 400 && badRen.json.error === 'BAD_NAME');
+  const duty = await act(a, { type: 'set_bot_duty', botId: bot.id, duty: 'design' });
+  s = await state(a);
+  check('T3 选择职位', duty.status === 200 && s.seats.find(p => p.id === bot.id)?.dutyChoice === 'design');
+  const badDuty = await act(a, { type: 'set_bot_duty', botId: bot.id, duty: 'bogus' });
+  check('T3 非法职位被拒', badDuty.status === 400 && badDuty.json.error === 'BAD_VALUE');
+  const rm = await act(a, { type: 'remove_bot', botId: bot.id });
+  s = await state(a);
+  check('T3 移除人机', rm.status === 200 && s.seats.length === 1 && s.seats.every(p => !p.bot));
 }
 
-// T4 非房主被拒 + 2 人 lobby 停留窗口 + 0 补齐
+// T4 权限与目标校验
 {
   const batch = tag();
-  const c1 = await join('T4-1', batch);
-  const c2 = await join('T4-2', batch);
-  const r = await act(c2, { type: 'set_bots', enabled: false });
-  check('T4 非房主被拒', r.status === 403 && r.json.error === 'NOT_HOST', `status=${r.status} err=${r.json.error}`);
-  const s0 = await state(c1);
-  check('T4 state 未被改写', s0.botsEnabled === true && s0.soloTimerEndsAt === 0);
-  await sleep(5600);
-  const s1 = await state(c1);
-  check('T4 2 人 lobby 可停留且不补齐', s1.phase === 'lobby' && s1.seats.length === 2 && s1.seats.every(p => !p.bot),
-    `phase=${s1.phase} seats=${s1.seats.length}`);
+  const host = await join('T4-1', batch);
+  const other = await join('T4-2', batch);
+  const add = await act(other, { type: 'add_bot' });
+  check('T4 非房主被拒', add.status === 403 && add.json.error === 'NOT_HOST', `${add.status}/${add.json.error}`);
+  await act(host, { type: 'add_bot' });
+  const bot = (await state(host)).seats.find(p => p.bot);
+  check('T4 非房主不能改名 / 移除',
+    (await act(other, { type: 'rename_bot', botId: bot.id, name: 'x' })).status === 403
+    && (await act(other, { type: 'remove_bot', botId: bot.id })).status === 403);
+  const rmHuman = await act(host, { type: 'remove_bot', botId: other.playerId });
+  check('T4 不能移除真人', rmHuman.status === 400 && rmHuman.json.error === 'BAD_TARGET');
 }
 
-// T5 playing 阶段被拒
+// T5 playing 阶段管理被拒
 {
-  const r = await act(globalThis.__t1, { type: 'set_bots', enabled: false });
-  check('T5 playing 阶段被拒', r.status === 409 && r.json.error === 'PHASE_MISMATCH', `status=${r.status} err=${r.json.error}`);
-  const rBad = await act(globalThis.__t1, { type: 'set_bots', enabled: 'false' });
-  check('T5 非布尔值被拒', rBad.status === 400 || rBad.status === 409);
+  const batch = tag();
+  const host = await join('T5', batch);
+  await act(host, { type: 'add_bot' });
+  const bot = (await state(host)).seats.find(p => p.bot);
+  await act(host, { type: 'set_bot_duty', botId: bot.id, duty: 'dev' });
+  const st = await act(host, { type: 'start' });
+  const sp = await state(host);
+  check('T5 单真人 + 手动人机可开局并保留职位',
+    st.status === 200 && sp.phase === 'playing' && sp.seats.find(p => p.id === bot.id)?.duty === 'dev',
+    `phase=${sp.phase} duty=${sp.seats.find(p => p.id === bot.id)?.duty}`);
+  const r = await act(host, { type: 'add_bot' });
+  check('T5 playing 阶段管理被拒', r.status === 409 && r.json.error === 'PHASE_MISMATCH', `${r.status}/${r.json.error}`);
 }
 
-// T6 反复拨动幂等：至多一个计时器，只补齐一次
-{
-  const d = await join('T6', tag());
-  for (const v of [false, true, false, true, false, true]) await act(d, { type: 'set_bots', enabled: v });
-  const s0 = await state(d);
-  check('T6 末态为启用且仅一个完整计时', s0.botsEnabled === true && s0.soloTimerEndsAt - s0.serverTime > 4000);
-  await sleep(5600);
-  const s1 = await state(d);
-  check('T6 只补齐一次（3 人）', s1.phase === 'playing' && s1.seats.length === 3,
-    `phase=${s1.phase} seats=${s1.seats.length}`);
-}
-
-// T7 新增文案零禁用词（config + HTML 新增片段 + app.js 默认值）
+// T6 静态自检：自动补齐配置 / 文案 / 前端代码已清理
 {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
   const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
   const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
-  const htmlPart = (html.match(/<div class="join-opt"[\s\S]*?<div class="join-sub"/) || [''])[0];
-  const appPart = (app.match(/const BOT_TEXT = \{[\s\S]*?\n\};/) || [''])[0];
-  const text = JSON.stringify(cfg.TEXT.bots) + cfg.TEXT.botBadge + htmlPart + appPart;
-  const banned = ['游戏', '玩家', '得分', '回合', '胜负', '关卡', '陪练', '练', '机器人', 'AI', '局'];
-  const hit = banned.filter(w => text.includes(w));
-  check('T7 新增文案零禁用词', hit.length === 0, hit.length ? '命中：' + hit.join(',') : '');
-  check('T7 四态文案齐备', ['readonly', 'crowded', 'locked', 'waitMain', 'waitSub', 'countdown'].every(k => cfg.TEXT.bots[k]));
+  check('T6 配置已移除自动补齐字段与开关文案',
+    !('soloDelaySec' in cfg.GAME) && !('soloBots' in cfg.GAME) && !('botsEnabled' in cfg.GAME)
+    && !('bots' in cfg.TEXT));
+  check('T6 前端已移除自动补齐逻辑与控件',
+    !html.includes('input-bots') && !app.includes('renderBots') && !app.includes('tickBotCountdown')
+    && !app.includes('BOT_TEXT') && !app.includes("type: 'set_bots'"));
 }
 
 const failed = results.filter(r => !r.ok);

@@ -2,13 +2,13 @@ const $ = id => document.getElementById(id);
 const CARD = {
   push: { name: '追加需求', desc: '指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减；加急交办后那张 -2；每顺位限用一次（诸葛连弩在册时不限）' },
   shield: { name: '风险兜底', desc: '受击时可主动响应，抵消本次追加需求' },
-  heal: { name: '资源补位', desc: '自身缓冲 +1；已满时改为补查阅一条' },
+  heal: { name: '资源补位', desc: '自身缓冲 +1；濒死时可用来自救；已满时改为补查阅一条' },
   equip: { name: '配备', desc: '进入在册配备后持续生效' },
-  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1；每顺位限用一次' },
+  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1；每顺位限用一次；濒死时可当资源补位自救补 1 点缓冲' },
   steal: { name: '临时调用', desc: '指定对象，顺走一张待处置卡或一件在册配备' },
   duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
   teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备；无可撤时改为补查阅一条' },
-  budget: { name: '预算追加', desc: '自己补查两条待处置卡（受上限约束）' },
+  budget: { name: '预算追加', desc: '自己补查两条待处置卡' },
   rebut: { name: '复核驳回', desc: '锦囊生效前打出，抵消一名目标的那一份；可抵消另一张驳回，延时锦囊须在判定时抵消' },
   retro: { name: '团队复盘', desc: '所有仍在评审的协作者缓冲 +1（各自上限）；已满时发起方补查阅一条' },
   expose: { name: '当面复盘', desc: '指定对象亮一张牌，若是追加需求则其缓冲 -1；对方空手时改为补查阅一条' },
@@ -17,9 +17,9 @@ const CARD = {
   sweep: { name: '全域排查', desc: '对所有其他协作者按座位顺序逐个问询：出示一张风险兜底可规避，也可选择不出，缓冲 -1' },
   fire_push: { name: '重点督办', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
   thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
-  suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的摸牌与处置，直接换人；同一人不可重复挂' },
+  suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的处置（仍照常补查阅），直接换人；同一人不可重复挂' },
   cutoff: { name: '资料断供', desc: '指定对象，其下个顺位开始时判定：未通过则该顺位不补查阅（含职能与配备加成），仍照常处置与移交；同一人不可重复挂' },
-  harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条（受上限约束）' },
+  harvest: { name: '资源统筹', desc: '亮出与存活人数相同的待处置卡，从发起者起按座位顺序各选一张；每人选牌前可被复核驳回，驳回则跳过该次选取' },
   chain: { name: '关联追责', desc: '指定场上两名角色建立关联（可选本人）；任一方受重点督办或加急审计的属性扣减时同等传导给另一名，传导后这一对关联解除' }
 };
 const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'cutoff', 'harvest', 'chain'];
@@ -37,7 +37,7 @@ let pendingKey = '';   // 当前窗口的识别标记：换了窗口才解除按
 let es = null;
 let hb = null;
 let titles = { neutral: '迭代风险评审 / 处置队列', disguise: '研发效能周报 · 2026-W48 | 内部看板' };
-let botBadge = '自动补齐';
+let botBadge = '人机';
 let stateRecvAt = 0;
 let ROLES = {}, EQUIPS = {}, GAME = {};
 const UI_TEXT = {
@@ -79,21 +79,18 @@ const UI_TEXT = {
     massUse: '提交{need}',
     massSkip: '不出，缓冲 -1',
     massWaiting: '你发起的「{c}」正在核查 {t}',
-    massWatching: '{a} 发起的「{c}」正在核查 {t}'
+    massWatching: '{a} 发起的「{c}」正在核查 {t}',
+    dyingTitle: '濒死待自救',
+    dyingAsk: '你已进入濒死状态（当前缓冲 {hp}），还需补 {need} 点才能脱离；可用「资源补位」或「加急交办」补 1 点缓冲，也可选择放弃',
+    dyingWatching: '{t} 进入濒死状态，等待其使用资源补位 / 加急交办自救',
+    dyingUseHeal: '使用资源补位 (+1)',
+    dyingUseWine: '使用加急交办 (+1)',
+    dyingSkip: '放弃，退出评审',
+    harvestTitle: '资源统筹 · 选牌',
+    harvestAsk: '轮到你从公共牌池里选一张待处置卡',
+    harvestWaitRebut: '轮到你选取「资源统筹」，正在等待其他协作者是否复核驳回',
+    harvestWatching: '{t} 正在从资源统筹公共牌池中选牌'
   }
-};
-// 大厅新增文案集中在此，config.json 的 TEXT.bots 可整组覆盖（页面不引入游戏词）
-const BOT_TEXT = {
-  on: '已启用',
-  off: '停用',
-  descOn: '单人登记后，自动补齐空位并进入处置队列。',
-  descOff: '单人登记后保留空位，将等待其他协作者加入后进入处置队列；在此之前可随时重新启用。',
-  readonly: '此项当前仅可查看。',
-  crowded: '当前批次已有 {n} 位协作者登记，将按登记人数开始评审；此项暂不调整。',
-  locked: '本批次已进入处置队列，设置项已锁定。',
-  countdown: '秒后自动补齐空位并进入处置队列；如需等待协作者加入，可停用此项。',
-  waitMain: '当前批次仅 1 人登记，已保留空位；协作者加入后开始评审。',
-  waitSub: '如需自动补齐空位，可将『单人空位补齐』改为已启用。'
 };
 
 // 图标：牌型 / 配备子类的语义图形，对应 index.html 里的内联 sprite
@@ -121,6 +118,9 @@ const CARD_ALIAS = {
 // 复核清单 / 旁听席位没有对应原牌，留空不硬凑
 const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩', pierce: '青釭', twin: '丈八' };
 function icon(id) { return id ? `<svg class="ic"><use href="#${esc(id)}"/></svg>` : ''; }
+const poolCardName = c => c?.type === 'equip'
+  ? (EQUIPS[c.equip]?.name || UI_TEXT.equipKind)
+  : (CARD[c?.type]?.name || c?.type || '条目');
 // 角标只在有原名映射时渲染；空串表示「没有对应原牌」，宁缺不凑
 const aliasTag = t => t ? `<span class="hcard-alias">${esc(t)}</span>` : '';
 
@@ -158,9 +158,8 @@ const CODEX = [
 ];
 let codexOpen = false;
 
-// 两个倒计时共用同一个 250ms 巡检：大厅的补齐窗口与受击响应窗口各自独立判定
+// 受击响应窗口倒计时巡检
 setInterval(() => {
-  if (state?.phase === 'lobby') tickBotCountdown();
   if (state?.pending) tickPendingCountdown();
 }, 250);
 
@@ -243,6 +242,16 @@ function saveName(n) {
   try { const v = String(n || '').trim(); if (v) localStorage.setItem(NAME_KEY, v); } catch {}
 }
 function notice(text) { const n = $('notice'); n.textContent = text || ''; n.hidden = !text; }
+// 轻量悬浮提示：固定时长后自动收起，不占用顶部提示位
+let toastTimer = null;
+function showToast(text) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; toastTimer = null; }, 1600);
+}
 function query() {
   return new URLSearchParams({ batchId: ident.batchId, playerId: ident.playerId, token: ident.token }).toString();
 }
@@ -262,9 +271,17 @@ async function act(body) {
       NO_TWIN: '需先在册「合并呈报」配备',
       NO_PARTNER: '没有可搭配的第二张待处置卡',
       NO_DISCARD: '当前不需要弃牌',
+      DISCARD_PENDING: '请先确认弃置或点「继续处置」',
+      NO_HEAL: '手里没有资源补位',
+      NO_WINE: '手里没有加急交办',
       BAD_COUNT: '弃牌张数不符，请按提示选够',
       BAD_CARD: '选中的牌已不在手牌里，请重新选择',
-      DELAY_TAKEN: '该协作者已有同类延时项，换一位'
+      DELAY_TAKEN: '该协作者已有同类延时项，换一位',
+      NOT_HOST: '仅房主可调整席位',
+      ROOM_FULL: '当前批次席位已满',
+      BAD_TARGET: '该席位不可操作',
+      BAD_NAME: '名称不能为空且不超过 24 个字符',
+      PHASE_MISMATCH: '当前阶段不可调整席位'
     };
     notice('处置未受理：' + (map[j.error] || j.error || r.status));
   }
@@ -303,7 +320,6 @@ function fill(tpl, map) {
 function render(s) {
   state = s;
   stateRecvAt = Date.now();
-  renderBots(s);
   $('top-batch').textContent = '批次 ' + s.batchId;
   $('top-name').textContent = ident.name;
   $('batch-label').textContent = s.batchId;
@@ -318,6 +334,11 @@ function render(s) {
   // 页头只按阶段显示中性状态；结论文案只在最近动态渲染服务端日志，前端不读 winner
   const phaseText = s.phase === 'lobby' ? '待登记' : s.phase === 'playing' ? '评审中' : '评审已结束';
   $('phase-label').textContent = phaseText;
+  const chip = $('phase-chip');
+  if (chip && chip.classList) {
+    chip.classList.toggle('run', s.phase === 'playing');
+    chip.classList.toggle('hold', s.phase === 'over');
+  }
   $('turn-label').textContent = s.seats[s.turnIndex]?.name || '—';
   // 顺位横幅：当前顺位强锚点，数据全部来自服务端帧，前端不推算、不推进
   const banner = $('turn-banner');
@@ -346,6 +367,11 @@ function render(s) {
     $('input-duty').value = s.you?.dutyChoice || '';
     $('btn-start').hidden = !(s.seats[0]?.id === s.you?.id && s.seats.length >= 2);
     $('btn-end').hidden = true;
+    const addBotBtn = $('btn-add-bot');
+    if (addBotBtn) {
+      addBotBtn.hidden = !((s.hostId || s.seats[0]?.id) === s.you?.id);
+      addBotBtn.disabled = s.seats.length >= (GAME.maxPlayers || 6);
+    }
     $('invite-text').textContent = '邀请地址：' + location.origin + '/?batch=' + s.batchId;
     renderPlayers(s); renderLog(s); renderChat(s);
     return;
@@ -374,12 +400,31 @@ function render(s) {
   const pendCardName = CARD[pd?.cardType]?.name || '';
   const massNeedName = CARD[massNeed]?.name || '';
   const iHoldMass = myHandCards.some(c => c.type === massNeed);
+  const iHoldHeal = myHandCards.some(c => c.type === 'heal');
+  const iHoldWine = myHandCards.some(c => c.type === 'wine');
   // 驳回窗：一份一窗，问句必须带上「哪张锦囊 / 作用在谁身上 / 连锁第几层」
   const pAffects = pd ? s.seats.find(p => p.id === (pd.affects || pd.targetId)) : null;
   $('pending').hidden = !pd;
+  // 交互槽双态：有待响应窗口时让位给响应卡，评审结束则在此处停留结论
+  const showConcl = s.phase === 'over';
+  const concl = $('stage-concl');
+  const idle = $('stage-idle');
+  if (concl) {
+    concl.hidden = !showConcl;
+    if (showConcl) {
+      const lastLog = s.log[s.log.length - 1];
+      $('stage-concl-title').textContent = lastLog ? lastLog.text : '评审已结束';
+    }
+  }
+  if (idle) idle.hidden = showConcl || !!pd;
+  // 响应窗口或非评审阶段时工位只读：压暗配备轨与操作台，卡面保持可读
+  const dockBox = $('dock');
+  if (dockBox && dockBox.classList) dockBox.classList.toggle('lock', !!pd || s.phase !== 'playing');
   $('pending-title').textContent = kind === 'duel' ? UI_TEXT.response.duelTitle
     : kind === 'rebut' ? UI_TEXT.response.rebutTitle
-      : kind === 'mass' ? UI_TEXT.response.massTitle : UI_TEXT.response.title;
+      : kind === 'mass' ? UI_TEXT.response.massTitle
+        : kind === 'harvest' ? UI_TEXT.response.harvestTitle
+          : kind === 'dying' ? UI_TEXT.response.dyingTitle : UI_TEXT.response.title;
   // 窗口换了才解除「已点过一次」：群体核查是连续开窗，中间不经过「无窗口」态，
   // 只靠关闭时复位会让下一扇窗的按钮一直灰着
   const pendKey = pd ? `${pd.kind}:${pd.attackerId}:${pd.targetId}:${pd.endsAt}` : '';
@@ -387,17 +432,31 @@ function render(s) {
     pendingKey = pendKey;
     $('btn-shield-use').disabled = false;
     $('btn-shield-skip').disabled = false;
+    $('btn-dying-wine').disabled = false;
   }
   if (pd) {
     // 两枚按钮复用：文案随窗口类型切换，主次仍靠字数差
     $('btn-shield-use').textContent = kind === 'duel' ? UI_TEXT.response.duelCard
       : kind === 'rebut' ? UI_TEXT.response.rebutUse
-        : kind === 'mass' ? fill(UI_TEXT.response.massUse, { need: massNeedName }) : UI_TEXT.response.use;
+        : kind === 'mass' ? fill(UI_TEXT.response.massUse, { need: massNeedName })
+          : kind === 'dying' ? UI_TEXT.response.dyingUseHeal : UI_TEXT.response.use;
     $('btn-shield-skip').textContent = kind === 'duel' ? UI_TEXT.response.duelYield
       : kind === 'rebut' ? UI_TEXT.response.rebutPass
-        : kind === 'mass' ? UI_TEXT.response.massSkip : UI_TEXT.response.skip;
+        : kind === 'mass' ? UI_TEXT.response.massSkip
+          : kind === 'dying' ? UI_TEXT.response.dyingSkip : UI_TEXT.response.skip;
+    $('btn-dying-wine').textContent = UI_TEXT.response.dyingUseWine;
     let text;
-    if (kind === 'duel') {
+    if (kind === 'harvest') {
+      text = isTarget ? UI_TEXT.response.harvestAsk
+        : fill(UI_TEXT.response.harvestWatching, { t: pTarget?.name || '—' });
+    } else if (kind === 'dying') {
+      if (isTarget) {
+        const hp = pTarget?.hp ?? 0;
+        text = fill(UI_TEXT.response.dyingAsk, { hp: String(hp), need: String(Math.max(1, 1 - hp)) });
+      } else {
+        text = fill(UI_TEXT.response.dyingWatching, { t: pTarget?.name || '—' });
+      }
+    } else if (kind === 'duel') {
       // 正文也按当前轮应战方判定：应战方看到「轮到你应战」，发起方看到等待句，第三人看到旁观句
       text = isDuelResponder
         ? fill(UI_TEXT.response.duelAsk, {})
@@ -412,7 +471,8 @@ function render(s) {
         a: pAttacker?.name || '—', c: pendCardName,
         t: pAffects?.name || pTarget?.name || '—', by: pBy?.name || '有人'
       };
-      if (!pd.canRebut) text = fill(UI_TEXT.response.rebutWait, portion);
+      if (pd.scope === 'harvest' && isTarget) text = UI_TEXT.response.harvestWaitRebut;
+      else if (!pd.canRebut) text = fill(UI_TEXT.response.rebutWait, portion);
       else if (!pd.stack) text = fill(UI_TEXT.response.rebutAsk, portion);
       // 奇数层 = 这份当前被抵消，提示「打一张翻回来」；偶数层 = 已被人翻回生效，提示「可再驳回」
       else text = fill(pd.stack % 2 ? UI_TEXT.response.rebutChainNegated : UI_TEXT.response.rebutChainRestored, portion);
@@ -438,17 +498,41 @@ function render(s) {
   } else {
     $('pending-text').textContent = '';
   }
+  // 资源统筹公共牌池：所有人都能看到剩余牌；只有当前选牌者能点选，其他人的按钮置灰
+  const pool = s.harvest?.pool || [];
+  const harvestRow = $('harvest-row');
+  const canPick = !!pd && pd.kind === 'harvest' && isTarget;
+  harvestRow.hidden = !pd || !pool.length;
+  if (pd && pool.length) {
+    harvestRow.innerHTML = pool.map(c =>
+      `<button class="btn" data-pool="${esc(c.id)}"${canPick ? '' : ' disabled'}>${esc(poolCardName(c))}</button>`).join('');
+    harvestRow.querySelectorAll('[data-pool]').forEach(btn => {
+      btn.onclick = () => {
+        if (!canPick) return;
+        sendRespond({ action: 'pick', cardId: btn.dataset.pool }, btn);
+      };
+    });
+  } else {
+    harvestRow.innerHTML = '';
+  }
   // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；群体核查→被轮到的目标；
   // 驳回→服务端按人群判据算好的 canRebut（前端不再自己推断谁能驳回）
   const canAnswer = kind === 'shield' ? isTarget
     : kind === 'duel' ? isDuelResponder
       : kind === 'mass' ? isTarget
-        : kind === 'rebut' ? !!pd.canRebut : false;
-  $('btn-shield-use').hidden = !canAnswer;
+        : kind === 'rebut' ? !!pd.canRebut
+          : kind === 'dying' ? isTarget : false;
+  const dyingAnswer = !!pd && kind === 'dying' && canAnswer;
+  $('btn-shield-use').hidden = !canAnswer || (dyingAnswer && !iHoldHeal);
+  $('btn-dying-wine').hidden = !dyingAnswer || !iHoldWine;
   $('btn-shield-skip').hidden = !canAnswer;
   // 手牌没有对应牌时主按钮不可点：服务端同样会拒，前端只做可达性提示
   if (pd && kind === 'duel') $('btn-shield-use').disabled = !iHoldPush;
   if (pd && kind === 'mass') $('btn-shield-use').disabled = !iHoldMass;
+  if (dyingAnswer) {
+    $('btn-shield-use').disabled = !iHoldHeal;
+    $('btn-dying-wine').disabled = !iHoldWine;
+  }
   tickPendingCountdown();
 
   const dm = ROLES[s.you?.duty] || { name: '—', note: '常驻：待分配' };
@@ -463,12 +547,8 @@ function render(s) {
   ].map(([label, num, note]) => `<div class="card"><div class="label">${label}</div><div class="num">${esc(num)}</div><div class="note">${esc(note)}</div></div>`).join('') +
     `<div class="card card-role"><div class="label">${esc(UI_TEXT.roleLabel)}</div><div class="num">${esc(dm.name)}</div><div class="note">${esc(dm.note)}</div></div>`;
 
-  // 顺位不再有时限：提示里不出现倒计时，结束顺位完全由本人主动点
-  // 等待响应期间处置一律 409，提示必须让位，否则屏幕上的提示与实际可达性是反的
-  if (s.phase === 'over' || s.pending) notice('');
-  else if (isMine) notice('当前顺位是你：追加需求 ' + (s.pushUnlimited ? '不限次' : '1 次')
-    + '、加急交办 1 次，其余不限；完成后点「' + UI_TEXT.endTurnLabel + '」');
-  else notice('等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置');
+  // 对局中顶部不弹顺位提示条；响应窗口、结论态与操作失败提示仍正常接管
+  notice('');
 
   const canPlay = s.phase === 'playing' && isMine && s.playsLeft > 0 && !s.pending;
   // 弃牌待选：手牌超剩余缓冲时必须先弃够张数，此时点牌是「选中要弃的」而不是「选中要出的」
@@ -482,6 +562,7 @@ function render(s) {
   if (needDiscard) {
     $('discard-hint').textContent =
       `本顺位结束前需弃置 ${s.discard.count} 张（已选 ${discardSel.length}）`;
+    $('btn-discard').textContent = '确认弃置 ' + s.discard.count + ' 张';
     $('btn-discard').disabled = discardSel.length !== s.discard.count;
   }
   $('hand').innerHTML = handNow.map(c => {
@@ -489,7 +570,7 @@ function render(s) {
     const usedWine = c.type === 'wine' && !!s.you?.wineUsed;
     const picked = needDiscard ? discardSel.includes(c.id) : selected === c.id;
     const usable = needDiscard ? true : (canPlay && !usedPush && !usedWine);
-    const cls = `hcard ${picked ? 'on' : ''} ${usable ? '' : 'off'}`;
+    const cls = `hcard ${picked ? 'on' : ''}${needDiscard ? ' pick' : ''} ${usable ? '' : 'off'}`;
     const meta = CARD[c.type] || { name: c.type, desc: UI_TEXT.equipDefaultNote };
     if (c.type === 'equip') {
       const em = EQUIPS[c.equip] || { name: UI_TEXT.equipKind, note: UI_TEXT.equipDefaultNote };
@@ -542,53 +623,27 @@ function render(s) {
   renderEquip(s); renderPlayers(s); renderLog(s); renderChat(s);
 }
 
-// 四态：editable / readonly / crowded / locked。差异靠「能不能点 + 文字」，不靠颜色。
-function renderBots(s) {
-  const isHost = s.seats[0]?.id === s.you?.id;
-  const mode = s.phase !== 'lobby' ? 'locked'
-    : !isHost ? 'readonly'
-      : s.seats.length >= 2 ? 'crowded'
-        : 'editable';
-  $('bots-row').dataset.mode = mode;
-  const box = $('input-bots');
-  box.checked = !!s.botsEnabled;
-  box.disabled = mode !== 'editable';
-  $('bots-state').textContent = s.botsEnabled ? BOT_TEXT.on : BOT_TEXT.off;
-  // 整体替换，避免残留上一态的说明文字
-  $('bots-desc').textContent = mode === 'editable'
-    ? (s.botsEnabled ? BOT_TEXT.descOn : BOT_TEXT.descOff)
-    : mode === 'readonly' ? BOT_TEXT.readonly
-      : mode === 'crowded' ? BOT_TEXT.crowded.replace('{n}', String(s.seats.length))
-        : BOT_TEXT.locked;
-  $('bots-tag').hidden = mode !== 'locked';
-  const banner = $('bots-banner');
-  banner.hidden = mode !== 'editable';
-  const on = !!s.botsEnabled;
-  $('bots-count').hidden = !on || mode !== 'editable';
-  $('bots-banner-text').textContent = mode === 'editable'
-    ? (on ? BOT_TEXT.countdown : BOT_TEXT.waitMain) : '';
-  $('bots-banner-sub').hidden = on || mode !== 'editable';
-  $('bots-banner-sub').textContent = mode === 'editable' && !on ? BOT_TEXT.waitSub : '';
-  tickBotCountdown();
-}
-
-// 只依赖服务端给出的相对时长，避免局域网各机器时钟不一致
-function tickBotCountdown() {
-  const s = state;
-  const el = $('bots-count');
-  if (!s || !s.botsEnabled || s.phase !== 'lobby' || !s.soloTimerEndsAt) { el.textContent = ''; return; }
-  const remain = s.soloTimerEndsAt - s.serverTime - (Date.now() - stateRecvAt);
-  el.textContent = String(Math.max(1, Math.ceil(remain / 1000)));
-}
-
 // 受击响应倒计时：只显示，不判定。归 0 后区块仍在、不发意图；窗口关闭只认服务端下一帧 pending = null
 // 整句来自 config 的 seconds（默认值里不留字面，否则会撞「前端无顺位倒计时」的静态判据）
 function tickPendingCountdown() {
   const s = state;
   const el = $('pending-count');
-  if (!s?.pending) { el.textContent = ''; return; }
+  const ringNum = $('pending-ring-num');
+  const ringBar = $('pending-ring-bar');
+  if (!s?.pending) {
+    el.textContent = '';
+    if (ringNum) ringNum.textContent = '';
+    return;
+  }
   const remain = s.pending.endsAt - s.serverTime - (Date.now() - stateRecvAt);
-  el.textContent = fill(UI_TEXT.response.seconds, { s: String(Math.max(0, Math.ceil(remain / 1000))) });
+  const secs = Math.max(0, Math.ceil(remain / 1000));
+  el.textContent = fill(UI_TEXT.response.seconds, { s: String(secs) });
+  if (ringNum) ringNum.textContent = String(secs);
+  if (ringBar && ringBar.style) {
+    const total = GAME.responseWindowMs || 10000;
+    const ratio = Math.max(0, Math.min(1, remain / total));
+    ringBar.style.strokeDashoffset = String(Math.round(113 * (1 - ratio)));
+  }
 }
 
 function renderEquip(s) {
@@ -613,7 +668,7 @@ function refreshSelection() {
   const s = state;
   const card = s?.you?.hand?.find(c => c.id === selected);
   const isMine = s?.seats[s.turnIndex]?.id === s.you?.id;
-  const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending;
+  const ok = s?.phase === 'playing' && isMine && s.playsLeft > 0 && card && !s.pending && !s.discard;
   const needTarget = !!card && TARGET_TYPES.includes(card.type);
   const scoped = !!card && (card.type === 'steal' || card.type === 'teardown');
   // 关联追责要两名互不相同的角色，本人可以是其中之一
@@ -672,7 +727,7 @@ function refreshSelection() {
   if (guide) {
     let g = '';
     if (s?.pending) g = '有窗口待响应，请先在上方处理';
-    else if (s?.phase === 'playing' && s.discard?.playerId === s.you?.id) g = '本顺位结束前需弃置多余待处置卡';
+    else if (s?.phase === 'playing' && s.discard?.playerId === s.you?.id) g = '本顺位结束前需弃置多余待处置卡，或点「继续处置」返回';
     else if (s?.phase === 'playing' && isMine && !card) g = '选中一张待处置卡开始；也可直接点上方协作者设为处置对象';
     else if (s?.phase === 'playing' && isMine && card) g = '确认对象后提交，或点「结束当前顺位」让出顺位';
     else if (s?.phase === 'playing') g = '等待 ' + (s.seats[s.turnIndex]?.name || '') + ' 完成处置';
@@ -699,6 +754,43 @@ function renderPlayers(s) {
     // 配备单独成行：右栏窄，和职能/缓冲挤一行会被裁掉看不到对方配备
     return `<div class="${rowCls}" data-tone="${tone}" data-seat="${esc(p.id)}"><span class="seat-badge">${seatNo}</span><b>${esc(p.name)}</b>${turnTag}${p.bot ? ' <span class="badge">' + esc(botBadge) + '</span>' : ''}<div class="sub">缓冲 ${p.hp}/${p.maxHp || 3} · 待处置 ${p.handCount} · ${statusText}${stateTags}${dutyText}${choice}</div><div class="sub">配备：${esc(eqText)}</div></div>`;
   }).join('');
+  // 登记态右栏席位卡：房主可对人机改名 / 选职位 / 移除
+  const seatsBox = $('lobby-seats');
+  if (seatsBox) {
+    const isHost = (s.hostId || s.seats[0]?.id) === s.you?.id;
+    const inLobby = s.phase === 'lobby';
+    seatsBox.innerHTML = s.seats.map((p, i) => {
+      const no = String(i + 1).padStart(2, '0');
+      if (p.bot && inLobby && isHost) {
+        const opts = '<option value="">由批次安排</option>' +
+          Object.entries(ROLES).map(([k, v]) =>
+            `<option value="${esc(k)}"${p.dutyChoice === k ? ' selected' : ''}>${esc(v.name || k)}</option>`).join('');
+        return `<div class="seat bot"><span class="av">${no}</span><input class="seat-name" data-bot="${esc(p.id)}" data-orig="${esc(p.name)}" maxlength="24" value="${esc(p.name)}" aria-label="人机名称"><select class="seat-duty" data-bot="${esc(p.id)}" aria-label="人机职位">${opts}</select><button class="btn seat-del" data-bot="${esc(p.id)}">移除</button></div>`;
+      }
+      const tags = [
+        p.bot ? `<span class="host">${esc(botBadge)}</span>` : '',
+        p.duty ? `<span class="host">${esc((ROLES[p.duty] || {}).name || p.duty)}</span>` : ''
+      ].join('');
+      return `<div class="seat"><span class="av">${no}</span><b>${esc(p.name)}</b>${tags ? `<span class="tags">${tags}</span>` : ''}</div>`;
+    }).join('') || '<div class="seat empty"><span class="vac">暂无协作者登记</span></div>';
+    seatsBox.querySelectorAll('.seat-name').forEach(inp => {
+      inp.onchange = async () => {
+        const v = inp.value.trim();
+        if (!v) { inp.value = inp.dataset.orig; return; }
+        const ok = await act({ type: 'rename_bot', botId: inp.dataset.bot, name: v });
+        if (!ok) inp.value = inp.dataset.orig;
+      };
+    });
+    seatsBox.querySelectorAll('.seat-duty').forEach(sel => {
+      sel.onchange = async () => {
+        const ok = await act({ type: 'set_bot_duty', botId: sel.dataset.bot, duty: sel.value || null });
+        if (!ok && state) renderPlayers(state);
+      };
+    });
+    seatsBox.querySelectorAll('.seat-del').forEach(btn => {
+      btn.onclick = () => act({ type: 'remove_bot', botId: btn.dataset.bot });
+    });
+  }
   // 点协作者卡设为处置对象：等价于操作「处置对象」下拉，只在本方可处置且需要对象时生效
   const sel = $('target-select');
   $('players').querySelectorAll('.prow[data-seat]').forEach(row => {
@@ -821,19 +913,31 @@ $('btn-newbatch').onclick = () => {
   location.href = '/?batch=' + code;
 };
 
-$('btn-copy').onclick = async () => {
-  const url = location.origin + '/?batch=' + (state?.batchId || ident?.batchId || '');
-  try { await navigator.clipboard.writeText(url); notice('邀请地址已复制'); }
-  catch { notice(url); }
-};
-
-$('input-bots').onchange = async e => {
-  const want = e.target.checked;
-  const ok = await act({ type: 'set_bots', enabled: want });
-  if (!ok && state) e.target.checked = !!state.botsEnabled;
+// 邀请地址：优先用异步剪贴板；局域网 http 下非安全上下文没有 navigator.clipboard，退回 execCommand 复制
+$('btn-copy').onclick = () => {
+  const batch = state?.batchId || ident?.batchId || ($('input-batch').value || '').trim().toUpperCase();
+  const url = location.origin + '/?batch=' + batch;
+  const fallbackCopy = () => {
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    document.body.removeChild(ta);
+    if (ok) showToast('复制成功');
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(() => showToast('复制成功')).catch(fallbackCopy);
+  } else fallbackCopy();
 };
 
 $('btn-start').onclick = () => act({ type: 'start' });
+if ($('btn-add-bot')) $('btn-add-bot').onclick = () => act({ type: 'add_bot' });
 $('btn-end').onclick = () => { selected = null; act({ type: 'end_turn' }); };
 // 离开本批：先发意图释放席位，只有受理成功才清本机；失败保留现场，沿用 act() 的提示
 $('btn-exit').onclick = async () => {
@@ -853,6 +957,8 @@ $('btn-exit').onclick = async () => {
   $('btn-end').hidden = true;
   $('lobby').hidden = false;
   $('board').hidden = true;
+  if ($('btn-add-bot')) $('btn-add-bot').hidden = true;
+  if ($('lobby-seats')) $('lobby-seats').innerHTML = '<div class="seat empty"><span class="vac">暂无协作者登记</span></div>';
 };
 
 // 立即返回：跳过 5 秒停留，等服务端广播收敛；不得本地改阶段或藏按钮
@@ -863,22 +969,31 @@ $('btn-return').onclick = async () => {
   if (!ok) btn.disabled = false;
 };
 // 三类窗口的响应：按钮自带的一枚会提交，代码里不存在任何自动调用；点后禁用，失败恢复
-async function sendRespond(body) {
-  const primary = body.use === true || body.action === 'card' || body.action === 'rebut';
-  const btn = primary ? $('btn-shield-use') : $('btn-shield-skip');
-  btn.disabled = true;
+async function sendRespond(body, btn) {
+  const primary = body.use === true || body.action === 'card' || body.action === 'rebut'
+    || (body.action === 'use' && body.cardType === 'heal');
+  const target = btn || (body.action === 'use' && body.cardType === 'wine' ? $('btn-dying-wine')
+    : primary ? $('btn-shield-use') : $('btn-shield-skip'));
+  target.disabled = true;
   const ok = await act({ type: 'respond', ...body });
-  if (!ok) btn.disabled = false;
+  if (!ok) target.disabled = false;
 }
 // 同一对按钮按窗口类型换语义：兜底 / 应战 / 驳回
 function respondShape(primary) {
   const k = state?.pending?.kind || 'shield';
   if (k === 'duel') return { action: primary ? 'card' : 'yield' };
   if (k === 'rebut') return { action: primary ? 'rebut' : 'pass' };
+  if (k === 'dying') return primary ? { action: 'use', cardType: 'heal' } : { action: 'pass' };
   return { use: primary };
 }
 $('btn-shield-use').onclick = () => sendRespond(respondShape(true));
+$('btn-dying-wine').onclick = () => sendRespond({ action: 'use', cardType: 'wine' });
 $('btn-shield-skip').onclick = () => sendRespond(respondShape(false));
+$('btn-resume').onclick = async () => {
+  if (!state?.discard) return;
+  const ok = await act({ type: 'resume_play' });
+  if (ok) { discardSel = []; selected = null; }
+};
 $('btn-discard').onclick = async () => {
   if (!state?.discard || discardSel.length !== state.discard.count) return;
   const ok = await act({ type: 'discard', cardIds: discardSel.slice() });
@@ -962,7 +1077,6 @@ fetch('/api/config').then(r => r.json()).then(j => {
     if (j?.TEXT) {
       titles = { neutral: j.TEXT.neutralTitle, disguise: j.TEXT.disguiseTitle };
     if (j.TEXT.botBadge) botBadge = j.TEXT.botBadge;
-    if (j.TEXT.bots) Object.assign(BOT_TEXT, j.TEXT.bots);
     if (j.TEXT.roles) ROLES = j.TEXT.roles;
     if (j.TEXT.equips) EQUIPS = j.TEXT.equips;
     if (j.TEXT.cards) Object.assign(CARD, j.TEXT.cards);

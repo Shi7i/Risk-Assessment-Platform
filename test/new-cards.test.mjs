@@ -58,9 +58,18 @@ const countIn = (hand, type) => hand.filter(c => c.type === type).length;
 async function settleAny(room, s) {
   const pd = s?.pending;
   if (!pd) return false;
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const p of room.players) {
+      if ((await act(p, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
     : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-      : { type: 'respond', use: false };
+      : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+        : { type: 'respond', use: false };
   for (const p of room.players) if ((await act(p, room.batch, body)).status === 200) return true;
   return false;
 }
@@ -297,7 +306,7 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
   check('N4 合并呈报：两张牌合成一次追加需求并占额度', ok, detail);
 }
 
-// ---- N5 资源统筹：按座位给每位存活者各补一条（受上限） ----
+// ---- N5 资源统筹：亮出存活人数张公共牌，从发起者起逐个自选 ----
 {
   let ok = false, detail = '未构造';
   for (let t = 0; t < 500 && !ok; t++) {
@@ -311,13 +320,19 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     const before = s.seats.map(x => x.handCount);
     const r = await act(A, room.batch, { type: 'play', cardId: h.id });
     if (r.status !== 200) continue;
-    const after = await state(A, room.batch);
+    // 逐个结算可能出现的驳回 / 选牌窗口
+    let after = await state(A, room.batch);
+    for (let k = 0; k < 20 && after?.pending; k++) {
+      await settleAny(room, after);
+      after = await state(A, room.batch);
+    }
+    if (!after || after.pending) continue;
     const grew = after.seats.every((x, i) => x.handCount >= before[i]);
     const someoneGrew = after.seats.some((x, i) => x.handCount > before[i]);
     ok = grew && someoneGrew;
     detail = `手牌 ${before.join('/')} → ${after.seats.map(x => x.handCount).join('/')}`;
   }
-  check('N5 资源统筹按座位发放条目', ok, detail);
+  check('N5 资源统筹按座位逐个自选并发放条目', ok, detail);
 }
 
 // ---- N6 暂停排期：目标下个顺位判定，命中则跳过摸牌与处置 ----
@@ -382,8 +397,8 @@ const CFG = await (await fetch(BASE + '/api/config')).json();
     if (!judged.length) continue;
     const hit = judged.some(l => l.text.includes('不补查阅'));
     const grew = seatOf(s3, B).handCount - handB0;
-    // 命中：该顺位一张都没补到手；未命中：至少补到一张（满手例外允许持平）
-    const drawOk = hit ? grew === 0 : grew >= 1 || seatOf(s3, B).handCount >= (s3.you?.handLimit || 5);
+    // 命中：该顺位一张都没补到手；未命中：至少补到一张
+    const drawOk = hit ? grew === 0 : grew >= 1;
     const stillB = s3.seats[s3.turnIndex]?.id === B.playerId;   // 断供不跳处置，顺位仍归乙
     ok = !seatOf(s3, B).cutoff && drawOk && stillB;
     detail = `命中=${hit} 手牌增 ${grew} / 顺位仍归乙=${stillB} / 标记清除=${!seatOf(s3, B).cutoff} / ${dupNote}`;

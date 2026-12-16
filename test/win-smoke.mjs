@@ -23,12 +23,23 @@ const A = await join('工位 A'), B = await join('工位 B');
 await act(A, { type: 'start' });
 let s = await state(A), steps = 0, lastVer = -1, stuck = 0, over = null;
 while (s.phase === 'playing' && steps++ < 240) {
-  // 三类窗口：兜底=放弃 / 需求探讨=认输 / 复核驳回=不处理；逐个尝试应答方
+  // 五类窗口：兜底=放弃 / 需求探讨=认输 / 复核驳回=不处理 / 濒死=放弃 / 群体核查=不出
   if (s.pending) {
     const pd = s.pending;
+    if (pd.kind === 'harvest') {
+      const pool = s.harvest?.pool || [];
+      const cardId = pool[0]?.id;
+      for (const t of [A, B]) {
+        if (cardId && (await act(t, { type: 'respond', action: 'pick', cardId })) === 200) break;
+      }
+      s = await state(A);
+      lastVer = -1; stuck = 0;
+      continue;
+    }
     const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
       : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-        : { type: 'respond', use: false };
+        : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+          : { type: 'respond', use: false };
     for (const t of [A, B]) { if (await act(t, body) === 200) break; }
     s = await state(A);
     if (s.phase === 'over') over = s;

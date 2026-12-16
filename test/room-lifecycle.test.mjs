@@ -68,9 +68,20 @@ async function playToOver(s, A, B, batch) {
     // 目标手里有兜底时结算会挂起 10 秒：黑盒推进统一按「放弃 / 认输 / 不处理」响应，让顺位继续走
     if (snap.pending) {
       const pd = snap.pending;
+      if (pd.kind === 'harvest') {
+        const cardId = snap.harvest?.pool?.[0]?.id;
+        if (cardId) {
+          for (const who of [A, B]) {
+            if ((await act(s, who, batch, { type: 'respond', action: 'pick', cardId })).status === 200) break;
+          }
+        }
+        snap = (await state(s, A, batch)).json.state;
+        continue;
+      }
       const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
         : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-          : { type: 'respond', use: false };
+          : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+            : { type: 'respond', use: false };
       for (const who of [A, B]) {
         if ((await act(s, who, batch, body)).status === 200) break;
       }
@@ -159,7 +170,6 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   const A = (await join(S, '甲', b)).json;
   const B = (await join(S, '乙', b)).json;
   check('L1 两人登记成功', !!A.playerId && !!B.playerId);
-  await act(S, A, b, { type: 'set_bots', enabled: false });
   const over = await playToOver(S, A, B, b);
   const winner = A.playerId === over.winner ? A : B;
   check('L1 结论态 phase=over 且 winner 非空', over.phase === 'over' && !!over.winner);
@@ -167,7 +177,7 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
 
   const forbidden = [
     { type: 'play', cardId: 'none' }, { type: 'end_turn' }, { type: 'unequip', equip: 'guard' },
-    { type: 'start' }, { type: 'set_duty', duty: null }, { type: 'set_bots', enabled: false }
+    { type: 'start' }, { type: 'set_duty', duty: null }
   ];
   let rejected = 0;
   for (const body of forbidden) {
@@ -245,7 +255,6 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   const b = tag();
   const A = (await join(S, '甲', b)).json;
   const B = (await join(S, '乙', b)).json;
-  await act(S, A, b, { type: 'set_bots', enabled: false });
   const over = await playToOver(S, A, B, b);
   const loser = A.playerId === over.winner ? B : A;
   const loserSeat = over.seats.find(p => p.id === loser.playerId);
@@ -281,7 +290,10 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   const s1 = (await state(S, B, b)).json.state;
   check('L3 房主离席后顺延到新首位真人', outA.status === 200 && s1.hostId === B.playerId,
     `hostId=${s1.hostId}`);
-  check('L3 房主权限同帧生效', (await act(S, B, b, { type: 'set_bots', enabled: false })).status === 200);
+  const addByHost = await act(S, B, b, { type: 'add_bot' });
+  const botId = (await state(S, B, b)).json.state.seats.find(p => p.bot)?.id;
+  const rmByHost = await act(S, B, b, { type: 'remove_bot', botId });
+  check('L3 房主权限同帧生效', addByHost.status === 200 && rmByHost.status === 200);
   check('L3 离席广播一次', s1.version === v0 + 1, `前=${v0} 后=${s1.version}`);
   const outB = await act(S, B, b, { type: 'leave' });
   const s2 = (await state(S, C, b)).json.state;
@@ -339,7 +351,6 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   const b = tag();
   const A = (await join(S, '甲', b)).json;
   const B = (await join(S, '乙', b)).json;
-  await act(S, A, b, { type: 'set_bots', enabled: false });
   const over = await playToOver(S, A, B, b);
   const before = (await state(S, A, b)).json.state.version;
   const r = await act(S, A, b, { type: 'leave' });   // 房主在结论态离席
@@ -416,7 +427,7 @@ const T = await startServer({ LC_SEAT_TTL_SEC: '1' });
   check('L5 停留说明文字未落位', !Object.prototype.hasOwnProperty.call(cfg.TEXT, 'overHint') &&
     !app.includes('overHint'));
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
-  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 202, `规则块=${blocks}`);
+  check('L5 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 279, `规则块=${blocks}`);
 }
 
 S.child.kill();

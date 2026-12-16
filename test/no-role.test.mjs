@@ -74,9 +74,18 @@ const seatOf = (s, p) => s.seats.find(x => x.id === p.playerId);
 async function settleAny(room, s) {
   const pd = s?.pending;
   if (!pd) return false;
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const p of room.players) {
+      if ((await act(p, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
     : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-      : { type: 'respond', use: false };
+      : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+        : { type: 'respond', use: false };
   for (const p of room.players) {
     if ((await act(p, room.batch, body)).status === 200) return true;
   }
@@ -398,6 +407,11 @@ async function runWinCase(n, T) {
         if ((await act(t, room.batch, { type: 'respond', use: false })).status !== 200) break;
         after = await state(killer, room.batch);
         if (!after) break;
+        if (after.pending) {
+          await settleAny(room, after);
+          after = await state(killer, room.batch);
+          if (!after) break;
+        }
       }
       trackLogs(after, seen);
       const aliveAfter = after.seats.filter(p => p.alive).length;
@@ -473,8 +487,8 @@ const T = (await cfgRes.json()).TEXT;
   check('前端无 ROLE 常量', !/const\s+ROLE\s*=/.test(app));
   check('页头 over 只显示中性状态',
     /s\.phase === 'lobby' \? '待登记' : s\.phase === 'playing' \? '评审中' : '评审已结束'/.test(app));
-  check('over 横幅收起（等待响应期间同样让位）',
-    /if \(s\.phase === 'over' \|\| s\.pending\) notice\(''\)/.test(app));
+  check('对局中顶部不弹顺位提示（响应窗口 / 结论态同样让位）',
+    !/当前顺位是你/.test(app) && /notice\(''\)/.test(app));
   check('前端不用 winner 查名字拼结论', !/survivorTpl|resultText|s\.winner/.test(app));
   check('.card-role 工位职能样式未删除', /\.card-role/.test(fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8')));
 

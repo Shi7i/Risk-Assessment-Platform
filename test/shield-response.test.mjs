@@ -72,6 +72,20 @@ async function settleAny(room, s) {
     await act(t, room.batch, { type: 'respond', use: false });
     return true;
   }
+  if (pd.kind === 'dying') {
+    const t = room.players.find(x => x.playerId === pd.targetId);
+    if (!t) return false;
+    await act(t, room.batch, { type: 'respond', action: 'pass' });
+    return true;
+  }
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const x of room.players) {
+      if ((await act(x, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const action = pd.kind === 'duel' ? 'yield' : 'pass';
   for (const x of room.players) {
     const r = await act(x, room.batch, { type: 'respond', action });
@@ -563,16 +577,15 @@ const T = CFG.TEXT;
     const { room, A, B, s } = sc;
     const push = myHand(s).find(c => c.type === 'push');
     const hand0 = myHand(s).length;
-    const limit = s.you.handLimit;
     const bhp0 = seatOf(s, B).hp;
-    // 出牌 -1；命中后补查阅 +1，但受上限约束：扣牌后已满则不落进手里
-    const expect = Math.min(hand0, limit);
+    // 出牌 -1；命中后补查阅 +1，手牌数持平
+    const expect = hand0;
     await act(A, room.batch, { type: 'play', cardId: push.id, targetId: B.playerId });
     const s1 = await state(A, room.batch);
     if (s1?.pending) await act(B, room.batch, { type: 'respond', use: false });
     const s2 = await state(A, room.batch);
     check('S9b 追加需求实际扣减对方缓冲', seatOf(s2, B).hp === bhp0 - 1, `hp=${bhp0}→${seatOf(s2, B)?.hp}`);
-    check('S9b 命中后补查阅一条（受上限约束）', myHand(s2).length === expect,
+    check('S9b 命中后补查阅一条', myHand(s2).length === expect,
       `${hand0}→${myHand(s2).length}（期望 ${expect}）`);
     check('S9b 补查阅有动态记录', (s2?.log || []).some(l => l.text.includes('「开发」补查阅一条')));
   }
@@ -589,9 +602,8 @@ const T = CFG.TEXT;
     const as = await state(A, room.batch);
     if (!bs || !as || bs.phase !== 'playing') continue;
     if (seatOf(bs, B).hp !== 1) continue;
-    // 确定性前提：手里**恰好 1 张**兜底（用掉后必然无兜底）、且手牌未满（用掉后必留空位）
+    // 确定性前提：手里**恰好 1 张**兜底（用掉后必然无兜底）
     if (shieldsIn(myHand(bs)) !== 1) continue;
-    if (myHand(bs).length >= bs.you.handLimit) continue;
     if (as.pending) continue;
     if (!myHand(as).some(c => c.type === 'push')) continue;
     if (as.seats[as.turnIndex]?.id !== A.playerId || as.playsLeft < 1) continue;
@@ -629,10 +641,10 @@ const T = CFG.TEXT;
       !!turn && shieldsIn(myHand(bs2)) >= 1 && gained <= 1,
       `新增补牌=${gained}（此前 ${mgrBefore}） 手牌=${shieldsIn(myHand(bs2))} 职能=${seatB.duty} `
       + `手牌数=${myHand(bs2).length}/${bs2.you.handLimit} hp=${seatB.hp} turn=${!!turn}`);
-    // 「已有兜底 / 手牌已满则不补」是条件级约束，逐回合跑容易撞上补牌记录滚出日志窗口，改为核源码条件
+    // 「已有兜底则不补」是条件级约束，逐回合跑容易撞上补牌记录滚出日志窗口，改为核源码条件
     const srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-    check('S10 经理补牌条件含「手里已有兜底则不补、手牌未满才补」',
-      /p\.duty === 'manager' && p\.hp <= 2\s*\n\s*&& !p\.hand\.some\(c => c\.type === 'shield'\) && p\.hand\.length < handLimitFor\(p\)/.test(srv));
+    check('S10 经理补牌条件含「手里已有兜底则不补」',
+      /p\.duty === 'manager' && p\.hp <= 2\s*\n\s*&& !p\.hand\.some\(c => c\.type === 'shield'\)\)/.test(srv));
   }
 }
 
@@ -663,8 +675,9 @@ const T = CFG.TEXT;
 {
   const batch = tag();
   const A = { ...(await join('甲', batch)).json, name: '甲' };
-  await act(A, batch, { type: 'set_bots', enabled: true });
-  await sleep(5600);   // 单人空位补齐：5 秒后补两个补齐席位并自动起局
+  await act(A, batch, { type: 'add_bot' });
+  await act(A, batch, { type: 'add_bot' });
+  await act(A, batch, { type: 'start' });
   let observed = 0, consistent = 0, spins = 0, done = false;
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline && !done) {
@@ -809,7 +822,7 @@ async function pushWithWine(room, A, B, needArmor) {
 
   const frame = pd => ({
     batchId: 'WBR', version: 1, phase: 'playing', turnIndex: 0, playsLeft: 2, winner: null,
-    serverTime: Date.now(), botsEnabled: false, hostId: 'p1', soloTimerEndsAt: 0, pending: pd,
+    serverTime: Date.now(), hostId: 'p1', pending: pd,
     seats: [
       { id: 'p1', name: '甲', hp: 3, alive: true, handCount: 3, bot: false, duty: null, dutyChoice: null, equip: [] },
       { id: 'p2', name: '乙', hp: 3, alive: true, handCount: 3, bot: false, duty: null, dutyChoice: null, equip: [] }
@@ -863,10 +876,12 @@ async function pushWithWine(room, A, B, needArmor) {
   const keys = ['title', 'seconds', 'prompt', 'guardHint', 'waiting', 'watching',
     'use', 'skip', 'usedLog', 'skippedLog', 'timeoutLog', 'voidLog',
     'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutChainNegated', 'rebutChainRestored', 'rebutUse', 'rebutPass', 'rebutWait',
-    'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching'];
-  check('T TEXT.response 28 个键齐全且无第 29 键',
+    'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching',
+    'dyingTitle', 'dyingAsk', 'dyingWatching', 'dyingUseHeal', 'dyingUseWine', 'dyingSkip',
+    'harvestTitle', 'harvestAsk', 'harvestWaitRebut', 'harvestWatching'];
+  check('T TEXT.response 38 个键齐全且无第 39 键',
     keys.every(k => typeof cfg.TEXT.response?.[k] === 'string')
-    && Object.keys(cfg.TEXT.response).length === 28,
+    && Object.keys(cfg.TEXT.response).length === 38,
     Object.keys(cfg.TEXT.response).join(','));
   check('T 占位符各司其职（seconds={s} / prompt={a}{dmg} / waiting={t} / watching={a}{t}）',
     cfg.TEXT.response.seconds.includes('{s}')
@@ -930,7 +945,7 @@ async function pushWithWine(room, A, B, needArmor) {
     /pd\.dmg > 0/.test(app) && /fill\(UI_TEXT\.response\.prompt/.test(app)
     && /fill\(UI_TEXT\.response\.guardHint, \{\}\)/.test(app)
     && !/text \+= .*guardHint/.test(app) && !/equip \|\| \[\]\)\.includes\('guard'\)/.test(app));
-  check('T 前端零自动响应（不存在自动 respond 调用）', !/act\(\{\s*type:\s*'respond'/.test(app.replace(/sendRespond[\s\S]*?\n\}/, '')) );
+  check('T 前端零自动响应（不存在自动 respond 调用）', !/act\(\{\s*type:\s*'respond'/.test(app.replace(/async function sendRespond[\s\S]*?\n\}/, '')) );
   check('T 状态卡 note 为兜底张数', app.includes("'兜底 ' + nShield + ' 张'") && app.includes("'无兜底'"));
   check('T 右栏只有「在队列中 / 已退出」两值', app.includes("p.alive ? '在队列中' : '已退出'"));
   // 四条实测 bug 的防回归断言
