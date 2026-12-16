@@ -74,9 +74,18 @@ const seatOf = (s, p) => s.seats.find(x => x.id === p.playerId);
 async function settleAny(room, s) {
   const pd = s?.pending;
   if (!pd) return false;
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const p of room.players) {
+      if ((await act(p, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
     : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-      : { type: 'respond', use: false };
+      : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+        : { type: 'respond', use: false };
   for (const p of room.players) {
     if ((await act(p, room.batch, body)).status === 200) return true;
   }
@@ -398,6 +407,11 @@ async function runWinCase(n, T) {
         if ((await act(t, room.batch, { type: 'respond', use: false })).status !== 200) break;
         after = await state(killer, room.batch);
         if (!after) break;
+        if (after.pending) {
+          await settleAny(room, after);
+          after = await state(killer, room.batch);
+          if (!after) break;
+        }
       }
       trackLogs(after, seen);
       const aliveAfter = after.seats.filter(p => p.alive).length;

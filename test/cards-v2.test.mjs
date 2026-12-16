@@ -47,9 +47,18 @@ async function room2(b) {
 async function clearPending(b, s, ids) {
   const pd = s?.pending;
   if (!pd) return false;
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const x of ids) {
+      if ((await act(x, b, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
     : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-      : { type: 'respond', use: false };
+      : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+        : { type: 'respond', use: false };
   for (const x of ids) {
     const r = await act(x, b, body);
     if (r.status === 200) return true;

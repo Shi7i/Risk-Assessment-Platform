@@ -23,7 +23,7 @@ const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 
 // ---------- R0 配置不变量：驳回仍是锦囊，文案键数不变 ----------
 check('R0 驳回牌仍在牌池', Object.prototype.hasOwnProperty.call(cfg.DECK, 'rebut'));
-check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length === 28,
+check('R0 TEXT.response 仍为 38 键', Object.keys(cfg.TEXT.response).length === 38,
   `keys=${Object.keys(cfg.TEXT.response).length}`);
 
 // ---------- R1 连锁：集合、层数奇偶、重开窗、发起方排除 ----------
@@ -39,11 +39,11 @@ check('R0 TEXT.response 仍为 28 键', Object.keys(cfg.TEXT.response).length ==
     /const negated = stack % 2 === 1/.test(src) && /rebutStack: 0/.test(src));
   check('R1 驳回后重开窗续链（rebutStack 递增）',
     /pd\.rebutStack = next/.test(src) && /more\.length\)/.test(src));
-  check('R1 人群判据单一来源：受益者本人与上一层出过驳回的人都不可应，发起方自第二层起可反无懈',
+  check('R1 人群判据单一来源：受益者本人与上一层出过驳回的人都不可应，资源统筹允许发起方驳回他人，其余第二层起可反无懈',
     /function rebutParties\(room, pd\)/.test(src)
     && /q\.id !== beneficiary && q\.id !== pd\.lastActor/.test(src)
     && /const beneficiary = !stack && GROUP_BUFF\.has\(pd\.cardType\)/.test(src)
-    && /\(stack > 0 \|\| q\.id !== pd\.attackerId\)/.test(src));
+    && /\(pd\.scope === 'harvest' \|\| stack > 0 \|\| q\.id !== pd\.attackerId\)/.test(src));
   check('R1 响应入口按同一人群判据拒绝无关玩家（堵掉发起方自驳自家锦囊）',
     /if \(!rebutParties\(room, pd\)\.some\(q => q\.id === p\.id\)\) return \{ status: 403, error: 'NOT_HOLDER' \}/.test(src));
   check('R1 开窗 / 响应 / 下发 / 人机四处不再各写一份持驳回过滤',

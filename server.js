@@ -109,7 +109,9 @@ function rebutParties(room, pd) {
   const beneficiary = !stack && GROUP_BUFF.has(pd.cardType) ? pd.targetId : null;
   return [...room.players.values()].filter(q => q.alive
     && q.id !== beneficiary && q.id !== pd.lastActor
-    && (stack > 0 || q.id !== pd.attackerId)
+    // 资源统筹的每一份都允许出牌者驳回（本人正在选牌时仍按受益者排除）；
+    // 其余群体增益保持原口径：第一层排除发起方，第二层起放开
+    && (pd.scope === 'harvest' || stack > 0 || q.id !== pd.attackerId)
     && q.hand.some(c => c.type === 'rebut'));
 }
 // 合并呈报：把两张待处置卡合成一次追加需求时用；挑第二张不能是第一张、也不能是响应专用牌
@@ -130,6 +132,8 @@ function makeRoom(id) {
     resetTimer: null,
     // 受击响应窗口：房间级唯一状态 + 唯一句柄，不并存
     pending: null, pendingTimer: null, pendingDeadline: 0,
+    dying: null,     // 濒死队列：{ queue, onDone }
+    harvest: null,   // 资源统筹牌池：{ attackerId, pool, queue }
     discard: null,   // 顺位结束前的弃牌待选：{ playerId, count }
     chat: []   // 房间内协作聊天，只存内存，保留最近 100 条
   };
@@ -169,6 +173,11 @@ function publicState(room, viewerId) {
     winner: room.winner,
     serverTime: now(),
     hostId: hostIdOf(room),
+    // 资源统筹公共牌池：牌面对所有人公开，当前由谁选牌也一并下发
+    harvest: room.harvest ? {
+      pool: room.harvest.pool.map(c => ({ id: c.id, type: c.type, equip: c.equip })),
+      current: room.harvest.queue[0] || null
+    } : null,
     // 受击响应窗口：只下发归属、本次扣减点数与截止时刻；serverTime 用顶层既有字段
     pending: room.pending
       ? {
@@ -251,6 +260,8 @@ function resetToLobby(room) {
   room.playsLeft = 0;
   room.playsUsed = 0;
   room.startedAt = 0;
+  room.dying = null;
+  room.harvest = null;
   room.discard = null;     // 待弃状态不跨局残留
   const stamp = now();
   for (const p of room.players.values()) {
@@ -355,12 +366,8 @@ function resolveIncident(room, me) {
   me.incident = false;
   me.incidentFrom = null;
   if (Math.random() < DELAY_RATE.incident) {
-    me.hp = Math.max(0, me.hp - 1);
+    me.hp -= 1;
     log(room, `线上事故在 ${me.name} 的顺位开始命中，缓冲 -1`, me.id);
-    if (me.hp === 0) {
-      me.alive = false;
-      log(room, T.exitNotice.replace(/\{name\}/g, me.name), me.id);
-    }
     return true;
   }
   const next = nextAliveAfter(room, me, q => !q.incident);
@@ -405,11 +412,17 @@ function enterDelayStage(room, me) {
 // 判定一个延时标记；判定完成（含出局 / 跳过）返回 false，否则继续检查下一标记 / 摸牌
 function resolveOneDelay(room, me, t) {
   if (t === 'incident') {
-    resolveIncident(room, me);
-    if (!me.alive) {
-      const w = checkWin(room);
-      if (w) finish(room, w);
-      else advanceTurn(room);
+    const hit = resolveIncident(room, me);
+    if (hit && me.hp <= 0) {
+      beginDying(room, [me], () => {
+        if (!me.alive) {
+          const w = checkWin(room);
+          if (w) finish(room, w);
+          else advanceTurn(room);
+          return;
+        }
+        enterDelayStage(room, me);
+      });
       return false;
     }
   } else if (t === 'cutoff') {
@@ -461,6 +474,8 @@ function checkWin(room) {
 function finish(room, winner) {
   if (room.phase === 'over') return;   // 结论态重复调用不重挂计时、不重复记动态
   cancelPending(room);                 // 结论态不允许残留等待窗口
+  room.dying = null;
+  room.harvest = null;
   room.phase = 'over';
   room.winner = winner;
   const name = room.players.get(winner)?.name || '—';
@@ -489,6 +504,8 @@ function armResponseTimer(room) {
     if (room.pending !== pd) return;
     if (pd.kind === 'duel') settleWindow(room, pd, { action: 'yield' }, 'timeout');
     else if (pd.kind === 'rebut') settleWindow(room, pd, { action: 'pass' }, 'timeout');
+    else if (pd.kind === 'dying') settleWindow(room, pd, { action: 'pass' }, 'timeout');
+    else if (pd.kind === 'harvest') settleWindow(room, pd, { action: 'pick' }, 'timeout');
     else settleWindow(room, pd, { use: false }, 'timeout');
   }, Math.max(0, (pd.endsAt || now()) - now()));
 }
@@ -522,8 +539,9 @@ function afterPushSettled(room) {
   const w = checkWin(room);
   if (w) { finish(room, w); return; }
   if (room.playsLeft <= 0) { endTurnOrDiscard(room); return; }
-  broadcast(room);
   const cur = currentPlayer(room);
+  if (cur && !cur.alive) { advanceTurn(room); return; }
+  broadcast(room);
   if (cur?.bot) scheduleBot(room, cur);
 }
 
@@ -532,11 +550,83 @@ function afterPushSettled(room) {
 function settleWindow(room, pd, resp, reason) {
   if (room.pending !== pd) return;
   cancelPending(room);
+  if (pd.kind === 'dying') { resolveDyingResponse(room, pd, resp, reason); return; }
+  if (pd.kind === 'harvest') { resolveHarvestPick(room, pd, resp, reason); return; }
   if (pd.kind === 'duel') { resolveDuel(room, pd, resp, reason); return; }
   if (pd.kind === 'rebut') { resolveRebuttal(room, pd, resp, reason); return; }
   if (pd.kind === 'mass') { resolveMass(room, pd, resp, reason); return; }
-  resolvePush(room, pd, !!(resp && resp.use), reason);
-  afterPushSettled(room);
+  resolvePush(room, pd, !!(resp && resp.use), reason, () => afterPushSettled(room));
+}
+
+// 濒死队列：所有致伤路径在扣完缓冲后统一走这里；按座位顺序逐个开窗，
+// 全部处理完再调用 onDone 继续原结算。补回 1 点以上即存活，放弃或超时才出局。
+function beginDying(room, victims, onDone) {
+  const ids = room.seats.filter(id => victims.some(v => v && v.id === id)
+    && room.players.get(id)?.alive && room.players.get(id).hp <= 0);
+  if (!ids.length) { onDone(); return; }
+  for (const id of ids) {
+    const p = room.players.get(id);
+    log(room, `${p.name} 缓冲归零，进入濒死状态（缓冲 ${p.hp}）`, p.id);
+  }
+  room.dying = { queue: ids, onDone };
+  openDyingWindow(room);
+}
+
+// 开当前归零者的濒死窗口；没有可用桃/酒则直接出局并继续队列
+function openDyingWindow(room) {
+  const d = room.dying;
+  if (!d) return;
+  while (d.queue.length) {
+    const p = room.players.get(d.queue[0]);
+    if (!p || !p.alive || p.hp > 0) { d.queue.shift(); continue; }
+    if (!p.hand.some(c => c.type === 'heal' || c.type === 'wine')) {
+      d.queue.shift();
+      p.alive = false;
+      log(room, T.exitNotice.replace(/\{name\}/g, p.name), p.id);
+      continue;
+    }
+    const pd = { kind: 'dying', targetId: p.id, endsAt: now() + G.responseWindowMs };
+    openWindow(room, pd);
+    if (p.bot) scheduleBotResponse(room, pd);
+    return;
+  }
+  const done = d.onDone;
+  room.dying = null;
+  done();
+}
+
+// 濒死响应：本人用一张桃/酒 +1 缓冲；未回到 1 点以上继续开窗；放弃/超时则退出
+function resolveDyingResponse(room, pd, resp, reason) {
+  const d = room.dying;
+  if (!d) return;
+  const p = room.players.get(pd.targetId);
+  if (!p || !p.alive) {
+    d.queue.shift();
+    openDyingWindow(room);
+    return;
+  }
+  if (reason === 'void') {
+    d.queue.shift();
+    openDyingWindow(room);
+    return;
+  }
+  const cardType = resp?.cardType;
+  if (resp?.action === 'use' && (cardType === 'heal' || cardType === 'wine')) {
+    const i = p.hand.findIndex(c => c.type === cardType);
+    if (i >= 0) {
+      p.hand.splice(i, 1);
+      p.hp += 1;
+      const revived = p.hp > 0;
+      log(room, `${p.name} 在濒死状态使用「${cardName({ type: cardType })}」补充 1 点缓冲（当前缓冲 ${p.hp}）${revived ? '，脱离濒死' : ''}`, p.id);
+      if (revived) d.queue.shift();
+      openDyingWindow(room);
+      return;
+    }
+  }
+  d.queue.shift();
+  p.alive = false;
+  log(room, T.exitNotice.replace(/\{name\}/g, p.name), p.id);
+  openDyingWindow(room);
 }
 
 // 兜底窗口的旧签名保留：离席作废与补齐席位自动响应都走这里
@@ -580,8 +670,7 @@ function hurtByDuel(room, pd, victimId, why) {
   const whyText = why === 'timeout' ? '未在时限内应战' : why === 'limit' ? '三轮已满，讨论收束' : '认输';
   log(room, `${victim.name} 在需求探讨中${whyText}，本次缓冲 -1`, victim.id);
   // 探讨已有结果：失败方直接结算，不开兜底窗口（避免停在等待态、也不给翻盘）
-  resolvePush(room, { attackerId: otherId, targetId: victim.id, dmg: 1 }, false, 'duel');
-  afterPushSettled(room);
+  resolvePush(room, { attackerId: otherId, targetId: victim.id, dmg: 1 }, false, 'duel', () => afterPushSettled(room));
 }
 
 // 复核驳回：官网卡牌说明——每张驳回只抵消「一名目标」的那一份，且驳回本身可再被驳回（连锁）。
@@ -635,6 +724,20 @@ function finishRebuttal(room, pd, stack) {
     }
     return;
   }
+  if (pd.scope === 'harvest') {
+    const h = room.harvest;
+    const chooser = room.players.get(pd.targetId);
+    if (!h) { if (attacker) settleCardTail(room, attacker, 'harvest'); else afterPushSettled(room); return; }
+    if (!chooser || !chooser.alive) { h.queue.shift(); advanceHarvest(room); return; }
+    if (negated) {
+      log(room, `${chooser.name} 的这一份「资源统筹」被复核驳回，跳过本次选牌`, pd.attackerId);
+      h.queue.shift();
+      advanceHarvest(room);
+    } else {
+      openHarvestPick(room, pd.targetId);
+    }
+    return;
+  }
   if (pd.scope === 'group') {
     // 增益锦囊：这一份被抵消则跳过该目标，否则为它落一份增益，再推进队列
     applyGroupBuffOne(room, attacker, pd.cardType, pd.targetId, !negated, pd.ctx);
@@ -672,7 +775,7 @@ function openMassTarget(room, attacker, t, targetId, queue) {
 function startGroupBuff(room, p, t) {
   const queue = room.seats.filter(id => room.players.get(id)?.alive);
   const ctx = { healed: 0 };
-  log(room, `${p.name} 发起「${cardName({ type: t })}」${t === 'harvest' ? '，' + T.notes.harvestNote : ''}`, p.id);
+  log(room, `${p.name} 发起「${cardName({ type: t })}」`, p.id);
   advanceGroupBuff(room, p, t, queue, ctx);
 }
 
@@ -711,11 +814,83 @@ function applyGroupBuffOne(room, attacker, t, targetId, effective, ctx) {
     log(room, `${q.name} 的这一份「${cardName({ type: t })}」被复核驳回`, attacker?.id);
     return;
   }
-  if (t === 'harvest') {
-    q.hand.push(drawCard(q));
-  } else if (t === 'retro') {
+  if (t === 'retro') {
     if (q.hp < maxHpFor(q)) { q.hp = Math.min(maxHpFor(q), q.hp + 1); if (ctx) ctx.healed++; }
   }
+}
+
+// 资源统筹：先亮出与存活人数相同的公共牌池，再从发起方座位起逐个自选；
+// 每份选牌前可被复核驳回，驳回则跳过该次选取，牌留池中，后续玩家继续。
+function startHarvest(room, p) {
+  const alive = room.seats.map(id => room.players.get(id)).filter(q => q && q.alive);
+  const pool = alive.map(() => drawCard(p));
+  const start = Math.max(0, room.seats.indexOf(p.id));
+  const queue = [];
+  for (let k = 0; k < room.seats.length; k++) {
+    const q = room.players.get(room.seats[(start + k) % room.seats.length]);
+    if (q?.alive) queue.push(q.id);
+  }
+  room.harvest = { attackerId: p.id, pool, queue };
+  log(room, `${p.name} 发起「资源统筹」，亮出 ${pool.length} 张待处置卡，从本人起按座位顺序自选`, p.id);
+  advanceHarvest(room);
+}
+
+function advanceHarvest(room) {
+  const h = room.harvest;
+  if (!h) return;
+  while (h.queue.length) {
+    const q = room.players.get(h.queue[0]);
+    if (!q || !q.alive) { h.queue.shift(); continue; }
+    if (!h.pool.length) { h.queue.shift(); continue; }
+    const pd = {
+      kind: 'rebut', scope: 'harvest', attackerId: h.attackerId, targetId: q.id, affects: q.id,
+      cardType: 'harvest', dmg: 0, rebutStack: 0
+    };
+    // 受益者本人不进人群：选牌者不会被问「要不要驳回自己的收益」
+    const parties = rebutParties(room, pd);
+    if (parties.length) {
+      openWindow(room, pd);
+      if (parties.some(x => x.bot)) scheduleBotResponse(room, pd);
+      return;
+    }
+    openHarvestPick(room, q.id);
+    return;
+  }
+  const attacker = room.players.get(h.attackerId);
+  const leftover = h.pool.length;
+  room.harvest = null;
+  log(room, `「资源统筹」选牌结束${leftover ? `，剩余 ${leftover} 张未选` : ''}`, attacker?.id || null);
+  if (attacker && attacker.alive) settleCardTail(room, attacker, 'harvest');
+  else afterPushSettled(room);
+}
+
+function openHarvestPick(room, targetId) {
+  const h = room.harvest;
+  const q = room.players.get(targetId);
+  if (!h) return;
+  if (!q || !q.alive || !h.pool.length) { h.queue.shift(); advanceHarvest(room); return; }
+  log(room, `轮到 ${q.name} 从资源统筹牌池中选取一张`, q.id);
+  const pd = { kind: 'harvest', attackerId: h.attackerId, targetId, cardType: 'harvest' };
+  openWindow(room, pd);
+  if (q.bot) scheduleBotResponse(room, pd);
+}
+
+// 选牌结果：本人点选优先；超时或无效选择由服务端从剩余牌中随机代选，然后推进下一位
+function resolveHarvestPick(room, pd, resp, reason) {
+  const h = room.harvest;
+  if (!h) return;
+  const q = room.players.get(pd.targetId);
+  if (!q || !q.alive || reason === 'void') { h.queue.shift(); advanceHarvest(room); return; }
+  let card = resp?.cardId ? h.pool.find(c => c.id === resp.cardId) : null;
+  const timeout = reason === 'timeout';
+  if (!card && h.pool.length) card = pick(h.pool);
+  if (card) {
+    h.pool.splice(h.pool.indexOf(card), 1);
+    q.hand.push(card);
+    log(room, `${q.name} 从资源统筹中选取「${cardName(card)}」${timeout ? '（超时，由批次随机代选）' : ''}`, q.id);
+  }
+  h.queue.shift();
+  advanceHarvest(room);
 }
 
 // 延时判定前的驳回收尾：negated 则清标记跳过判定，否则走正常判定本体。
@@ -783,7 +958,7 @@ function resolveMass(room, pd, resp, reason) {
     q.hand.splice(q.hand.findIndex(c => c.type === need), 1);
     log(room, `${q.name} 提交「${needName}」应对「${tname}」，缓冲未扣减`, q.id);
   } else {
-    q.hp = Math.max(0, q.hp - 1);
+    q.hp -= 1;
     log(room, `${q.name} ${reason === 'timeout' ? '未在时限内响应，' : ''}未提交${needName}，「${tname}」命中缓冲 -1`, q.id);
     // 行政受击补查阅：与追加需求共用同一语义，每顺位 1 次
     if (q.duty === 'admin' && !q.turnFlags?.adminDraw) {
@@ -792,9 +967,9 @@ function resolveMass(room, pd, resp, reason) {
       q.hand.push(drawCard(q));
       log(room, `${q.name} 依职能「${dutyName('admin')}」补查阅一条`, q.id);
     }
-    if (q.hp === 0) {
-      q.alive = false;
-      log(room, T.exitNotice.replace(/\{name\}/g, q.name), q.id);
+    if (q.hp <= 0) {
+      beginDying(room, [q], () => advanceMass(room, attacker, t, pd.queue));
+      return;
     }
   }
   advanceMass(room, attacker, t, pd.queue);
@@ -809,7 +984,9 @@ function resolveCard(room, p, info) {
     const key = info.equipKey || pick(EQUIP_KEYS);
     equipTo(room, p, key);
   } else if (isPush(t)) {
-    resolvePush(room, { attackerId: p.id, targetId: info.targetId, cardType: t }, false, 'sync');
+    resolvePush(room, { attackerId: p.id, targetId: info.targetId, cardType: t }, false, 'sync',
+      () => settleCardTail(room, p, t));
+    return;
   } else if (t === 'heal') {
     // 满缓冲时这张牌原本零效果；改为补查阅一条，保证打出的每张牌都有收益
     if (p.hp < maxHpFor(p)) {
@@ -867,11 +1044,11 @@ function resolveCard(room, p, info) {
         const shown = target.hand[i];
         log(room, `${p.name} 对 ${target.name} 当面复盘，亮出待处置卡「${cardName(shown)}」`, p.id);
         if (shown.type === 'push') {
-          target.hp = Math.max(0, target.hp - 1);
+          target.hp -= 1;
           log(room, `${target.name} 被亮出追加需求，缓冲 -1`, target.id);
-          if (target.hp === 0) {
-            target.alive = false;
-            log(room, T.exitNotice.replace(/\{name\}/g, target.name), target.id);
+          if (target.hp <= 0) {
+            beginDying(room, [target], () => settleCardTail(room, p, t));
+            return;
           }
         }
       } else {
@@ -893,8 +1070,7 @@ function resolveCard(room, p, info) {
       log(room, `${p.name} 给 ${target.name} ${t === 'suspend' ? '提交暂停排期' : '登记资料断供'}，其下个顺位开始时判定`, p.id);
     }
   } else if (t === 'harvest') {
-    // 资源统筹：全员增益，按座位逐个目标生效，每张驳回只抵其中一份
-    startGroupBuff(room, p, t);
+    startHarvest(room, p);
     return;
   } else if (t === 'chain') {
     // 被连的是选定的两名角色，发起方不自动入环（本人可被选中）
@@ -944,22 +1120,22 @@ function settleCardTail(room, p, cardType) {
   const winner = checkWin(room);
   if (winner) { finish(room, winner); return; }
   if (room.playsLeft <= 0) { endTurnOrDiscard(room); return; }
-  broadcast(room);
-  // 补齐方自己的出牌循环遇 pending 会直接退出；窗口结算后顺位若仍在它手上、
-  // 额度未用尽，必须在这里重新驱动，否则无人推进（复核驳回/需求探讨路径会踩）
   const cur = currentPlayer(room);
+  if (cur && !cur.alive) { advanceTurn(room); return; }
+  broadcast(room);
   if (cur?.bot) scheduleBot(room, cur);
 }
 
 // 结算本体（不含收尾）：响应路径与「目标无兜底」的同步路径共用同一份次序
-function resolvePush(room, pd, use, reason) {
+function resolvePush(room, pd, use, reason, onDone) {
   const attacker = room.players.get(pd.attackerId);
   const target = room.players.get(pd.targetId);
-  if (!target) return;
+  if (!target) { onDone(); return; }
 
   // 0 离席作废：人已不在队列，无缓冲可扣，也不做出局判定
   if (reason === 'void') {
     log(room, T.response.voidLog.replace(/\{name\}/g, target.name), target.id);
+    onDone();
     return;
   }
 
@@ -975,6 +1151,7 @@ function resolvePush(room, pd, use, reason) {
       target.hand.push(drawCard(target));
       log(room, `${target.name} 依职能「${dutyName('manager')}」抵消成功后补查阅一条`, target.id);
     }
+    onDone();
     return;
   }
 
@@ -983,6 +1160,7 @@ function resolvePush(room, pd, use, reason) {
   if (gi >= 0) {
     target.equip.splice(gi, 1);
     log(room, `${target.name} 的「${eqName('guard')}」已撤下，本次追加需求未扣减缓冲`, target.id);
+    onDone();
     return;
   }
 
@@ -990,7 +1168,7 @@ function resolvePush(room, pd, use, reason) {
   // 响应路径用创建时算好的 pd.dmg，同步路径现算：两条都出自同一个 predictDmg，禁止另写一份
   const dmg = typeof pd.dmg === 'number' ? pd.dmg : predictDmg(room, pd);
   if ((attacker?.turnFlags?.wine || 0) > 0) attacker.turnFlags.wine--;
-  target.hp = Math.max(0, target.hp - dmg);
+  target.hp -= dmg;
 
   // 9 结算日志：此刻才写得出扣几点，不是事前预测（写在连带动态之前，读起来是先因后果）
   if (reason === 'sync') {
@@ -1034,23 +1212,16 @@ function resolvePush(room, pd, use, reason) {
     } else {
       let ldmg = dmg;
       if ((linked.equip || []).includes('armor')) ldmg = Math.min(ldmg, 1);
-      linked.hp = Math.max(0, linked.hp - ldmg);
+      linked.hp -= ldmg;
       log(room, T.notes.chainHit.replace(/\{name\}/g, target.name)
         .replace(/\{t\}/g, linked.name).replace(/\{dmg\}/g, String(ldmg)), target.id);
-      if (linked.hp === 0) {
-        linked.alive = false;
-        log(room, T.exitNotice.replace(/\{name\}/g, linked.name), linked.id);
-      }
     }
     breakChain(room, target);
     breakChain(room, linked);   // 传导结束只重置参与传导的这一对，场上其余关联不受牵连
   }
 
-  // 8 出局判定
-  if (target.hp === 0) {
-    target.alive = false;
-    log(room, T.exitNotice.replace(/\{name\}/g, target.name), target.id);
-  }
+  // 8 濒死判定：主目标与关联者按座位顺序逐个处理，全部结算完再继续原收尾
+  beginDying(room, [target, linked], onDone);
 }
 
 // 在册配备的唯一入口：打出配备、顺走别人配备都走这里，保证槽位上限与替换记录一致
@@ -1162,6 +1333,9 @@ function applyIntent(room, p, intent) {
     // 响应窗口：发起方必须等结算（防「打出就退」抵赖）；响应方离席视为放弃，本次追加需求作废
     if (room.pending) {
       if (room.pending.attackerId === p.id) return { status: 409, error: 'PENDING' };
+      // 濒死窗口期间当前顺位者（非濒死者本人）须等待结算，避免带着 pending 切顺位
+      if (room.pending.kind === 'dying' && room.pending.targetId !== p.id
+        && room.seats[room.turnIndex] === p.id) return { status: 409, error: 'PENDING' };
       if (room.pending.kind === 'shield' && room.pending.targetId === p.id) settleWindow(room, room.pending, { use: false }, 'void');
       // 群体核查被轮到的人离席：本次核查作废，队列里剩下的自己一并剔除
       else if (room.pending.kind === 'mass' && room.pending.targetId === p.id) {
@@ -1170,6 +1344,14 @@ function applyIntent(room, p, intent) {
       }
       // 需求探讨的被指定方离席：窗口连同讨论一起作废，不折算伤害
       else if (room.pending.kind === 'duel' && room.pending.targetId === p.id) cancelPending(room);
+      // 濒死者离席：视为放弃救助，先推进濒死队列，随后 leave 正常释放席位
+      else if (room.pending.kind === 'dying' && room.pending.targetId === p.id) {
+        settleWindow(room, room.pending, { action: 'pass' }, 'void');
+      }
+      // 资源统筹选牌者离席：跳过本次选牌，继续下一位
+      else if (room.pending.kind === 'harvest' && room.pending.targetId === p.id) {
+        settleWindow(room, room.pending, { action: 'pick' }, 'void');
+      }
     }
     const phase = room.phase;
     log(room, T.exitNotice.replace(/\{name\}/g, p.name), p.id);
@@ -1219,6 +1401,31 @@ function applyIntent(room, p, intent) {
     if (!p || !p.alive) return { status: 403, error: 'INACTIVE' };
     const pd = room.pending;
     if (!pd) return { status: 409, error: 'NO_PENDING' };
+
+    if (pd.kind === 'dying') {
+      if (p.id !== pd.targetId) return { status: 403, error: 'NOT_TARGET' };
+      if (intent.action === 'pass') {
+        settleWindow(room, pd, { action: 'pass' }, 'skipped');
+        return { status: 200, ok: true };
+      }
+      if (intent.action !== 'use') return { status: 400, error: 'BAD_VALUE' };
+      const cardType = intent.cardType;
+      if (cardType !== 'heal' && cardType !== 'wine') return { status: 400, error: 'BAD_VALUE' };
+      if (!p.hand.some(c => c.type === cardType)) {
+        return { status: 409, error: cardType === 'heal' ? 'NO_HEAL' : 'NO_WINE' };
+      }
+      settleWindow(room, pd, { action: 'use', cardType }, 'used');
+      return { status: 200, ok: true };
+    }
+
+    if (pd.kind === 'harvest') {
+      if (p.id !== pd.targetId) return { status: 403, error: 'NOT_TARGET' };
+      if (intent.action !== 'pick') return { status: 400, error: 'BAD_VALUE' };
+      const h = room.harvest;
+      if (!h || !h.pool.some(c => c.id === intent.cardId)) return { status: 409, error: 'BAD_CARD' };
+      settleWindow(room, pd, { action: 'pick', cardId: intent.cardId }, 'picked');
+      return { status: 200, ok: true };
+    }
 
     if (pd.kind === 'duel') {
       if (p.id !== duelResponderId(pd)) return { status: 403, error: 'NOT_TARGET' };
@@ -1342,8 +1549,7 @@ function applyIntent(room, p, intent) {
       if (target.bot) scheduleBotResponse(room, pd);
       return { status: 200, ok: true };
     }
-    resolvePush(room, pd, false, 'sync');
-    afterPushSettled(room);
+    resolvePush(room, pd, false, 'sync', () => afterPushSettled(room));
     return { status: 200, ok: true };
   }
 
@@ -1489,6 +1695,8 @@ function start(room) {
   room.startedAt = now();
   room.turnIndex = 0;
   room.winner = null;
+  room.dying = null;
+  room.harvest = null;
   room.discard = null;
   room.log = [];   // 新一局从零计：动态栏只保留本局，避免上一局记录混进来
   log(room, T.startNotice);
@@ -1594,6 +1802,23 @@ function scheduleBot(room, p) {
 function scheduleBotResponse(room, pd) {
   setTimeout(() => {
     if (room.phase !== 'playing' || room.pending !== pd) return;   // 窗口可能已被放弃 / 离席 / 重置清掉
+
+    if (pd.kind === 'dying') {
+      const p = room.players.get(pd.targetId);
+      if (!p || !p.bot || !p.alive) return;
+      const cardType = p.hand.some(c => c.type === 'heal') ? 'heal'
+        : p.hand.some(c => c.type === 'wine') ? 'wine' : null;
+      if (cardType) settleWindow(room, pd, { action: 'use', cardType }, 'used');
+      else settleWindow(room, pd, { action: 'pass' }, 'skipped');
+      return;
+    }
+
+    if (pd.kind === 'harvest') {
+      const p = room.players.get(pd.targetId);
+      if (!p || !p.bot || !p.alive) return;
+      settleWindow(room, pd, { action: 'pick' }, 'picked');
+      return;
+    }
 
     if (pd.kind === 'duel') {
       const p = room.players.get(duelResponderId(pd));

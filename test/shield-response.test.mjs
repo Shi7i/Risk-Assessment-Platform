@@ -72,6 +72,20 @@ async function settleAny(room, s) {
     await act(t, room.batch, { type: 'respond', use: false });
     return true;
   }
+  if (pd.kind === 'dying') {
+    const t = room.players.find(x => x.playerId === pd.targetId);
+    if (!t) return false;
+    await act(t, room.batch, { type: 'respond', action: 'pass' });
+    return true;
+  }
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const x of room.players) {
+      if ((await act(x, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const action = pd.kind === 'duel' ? 'yield' : 'pass';
   for (const x of room.players) {
     const r = await act(x, room.batch, { type: 'respond', action });
@@ -862,10 +876,12 @@ async function pushWithWine(room, A, B, needArmor) {
   const keys = ['title', 'seconds', 'prompt', 'guardHint', 'waiting', 'watching',
     'use', 'skip', 'usedLog', 'skippedLog', 'timeoutLog', 'voidLog',
     'duelAsk', 'duelCard', 'duelYield', 'rebutAsk', 'rebutChainNegated', 'rebutChainRestored', 'rebutUse', 'rebutPass', 'rebutWait',
-    'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching'];
-  check('T TEXT.response 28 个键齐全且无第 29 键',
+    'massTitle', 'massAsk', 'massAskNone', 'massUse', 'massSkip', 'massWaiting', 'massWatching',
+    'dyingTitle', 'dyingAsk', 'dyingWatching', 'dyingUseHeal', 'dyingUseWine', 'dyingSkip',
+    'harvestTitle', 'harvestAsk', 'harvestWaitRebut', 'harvestWatching'];
+  check('T TEXT.response 38 个键齐全且无第 39 键',
     keys.every(k => typeof cfg.TEXT.response?.[k] === 'string')
-    && Object.keys(cfg.TEXT.response).length === 28,
+    && Object.keys(cfg.TEXT.response).length === 38,
     Object.keys(cfg.TEXT.response).join(','));
   check('T 占位符各司其职（seconds={s} / prompt={a}{dmg} / waiting={t} / watching={a}{t}）',
     cfg.TEXT.response.seconds.includes('{s}')
@@ -929,7 +945,7 @@ async function pushWithWine(room, A, B, needArmor) {
     /pd\.dmg > 0/.test(app) && /fill\(UI_TEXT\.response\.prompt/.test(app)
     && /fill\(UI_TEXT\.response\.guardHint, \{\}\)/.test(app)
     && !/text \+= .*guardHint/.test(app) && !/equip \|\| \[\]\)\.includes\('guard'\)/.test(app));
-  check('T 前端零自动响应（不存在自动 respond 调用）', !/act\(\{\s*type:\s*'respond'/.test(app.replace(/sendRespond[\s\S]*?\n\}/, '')) );
+  check('T 前端零自动响应（不存在自动 respond 调用）', !/act\(\{\s*type:\s*'respond'/.test(app.replace(/async function sendRespond[\s\S]*?\n\}/, '')) );
   check('T 状态卡 note 为兜底张数', app.includes("'兜底 ' + nShield + ' 张'") && app.includes("'无兜底'"));
   check('T 右栏只有「在队列中 / 已退出」两值', app.includes("p.alive ? '在队列中' : '已退出'"));
   // 四条实测 bug 的防回归断言

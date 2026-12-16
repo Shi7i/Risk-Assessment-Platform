@@ -2,9 +2,9 @@ const $ = id => document.getElementById(id);
 const CARD = {
   push: { name: '追加需求', desc: '指定对象，缓冲 -1；对方持有风险兜底时可撤回本次扣减；加急交办后那张 -2；每顺位限用一次（诸葛连弩在册时不限）' },
   shield: { name: '风险兜底', desc: '受击时可主动响应，抵消本次追加需求' },
-  heal: { name: '资源补位', desc: '自身缓冲 +1；已满时改为补查阅一条' },
+  heal: { name: '资源补位', desc: '自身缓冲 +1；濒死时可用来自救；已满时改为补查阅一条' },
   equip: { name: '配备', desc: '进入在册配备后持续生效' },
-  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1；每顺位限用一次' },
+  wine: { name: '加急交办', desc: '本顺位下一张追加需求缓冲 -2；目标有复核护栏时 -1；每顺位限用一次；濒死时可当资源补位自救补 1 点缓冲' },
   steal: { name: '临时调用', desc: '指定对象，顺走一张待处置卡或一件在册配备' },
   duel: { name: '需求探讨', desc: '指定对象，双方轮流打出追加需求，先打不出的一方缓冲 -1' },
   teardown: { name: '撤回排期', desc: '指定对象，随机弃置其一张待处置卡或一件配备；无可撤时改为补查阅一条' },
@@ -19,7 +19,7 @@ const CARD = {
   thunder_push: { name: '加急审计', desc: '带标记的追加需求，与追加需求共用每顺位一次额度；命中关联的对象时触发传导' },
   suspend: { name: '暂停排期', desc: '指定对象，其下个顺位开始时判定：未通过则跳过该顺位的处置（仍照常补查阅），直接换人；同一人不可重复挂' },
   cutoff: { name: '资料断供', desc: '指定对象，其下个顺位开始时判定：未通过则该顺位不补查阅（含职能与配备加成），仍照常处置与移交；同一人不可重复挂' },
-  harvest: { name: '资源统筹', desc: '临时形成一批待处置条目，按座位顺序每位协作者各领取一条' },
+  harvest: { name: '资源统筹', desc: '亮出与存活人数相同的待处置卡，从发起者起按座位顺序各选一张；每人选牌前可被复核驳回，驳回则跳过该次选取' },
   chain: { name: '关联追责', desc: '指定场上两名角色建立关联（可选本人）；任一方受重点督办或加急审计的属性扣减时同等传导给另一名，传导后这一对关联解除' }
 };
 const FUNC_TYPES = ['wine', 'steal', 'duel', 'teardown', 'budget', 'rebut', 'retro', 'expose', 'incident', 'query', 'sweep', 'suspend', 'cutoff', 'harvest', 'chain'];
@@ -79,7 +79,17 @@ const UI_TEXT = {
     massUse: '提交{need}',
     massSkip: '不出，缓冲 -1',
     massWaiting: '你发起的「{c}」正在核查 {t}',
-    massWatching: '{a} 发起的「{c}」正在核查 {t}'
+    massWatching: '{a} 发起的「{c}」正在核查 {t}',
+    dyingTitle: '濒死待自救',
+    dyingAsk: '你已进入濒死状态（当前缓冲 {hp}），还需补 {need} 点才能脱离；可用「资源补位」或「加急交办」补 1 点缓冲，也可选择放弃',
+    dyingWatching: '{t} 进入濒死状态，等待其使用资源补位 / 加急交办自救',
+    dyingUseHeal: '使用资源补位 (+1)',
+    dyingUseWine: '使用加急交办 (+1)',
+    dyingSkip: '放弃，退出评审',
+    harvestTitle: '资源统筹 · 选牌',
+    harvestAsk: '轮到你从公共牌池里选一张待处置卡',
+    harvestWaitRebut: '轮到你选取「资源统筹」，正在等待其他协作者是否复核驳回',
+    harvestWatching: '{t} 正在从资源统筹公共牌池中选牌'
   }
 };
 
@@ -108,6 +118,9 @@ const CARD_ALIAS = {
 // 复核清单 / 旁听席位没有对应原牌，留空不硬凑
 const EQUIP_ALIAS = { extra_slot: '木牛', guard: '仁王', armor: '藤甲', crossbow: '连弩', pierce: '青釭', twin: '丈八' };
 function icon(id) { return id ? `<svg class="ic"><use href="#${esc(id)}"/></svg>` : ''; }
+const poolCardName = c => c?.type === 'equip'
+  ? (EQUIPS[c.equip]?.name || UI_TEXT.equipKind)
+  : (CARD[c?.type]?.name || c?.type || '条目');
 // 角标只在有原名映射时渲染；空串表示「没有对应原牌」，宁缺不凑
 const aliasTag = t => t ? `<span class="hcard-alias">${esc(t)}</span>` : '';
 
@@ -259,6 +272,8 @@ async function act(body) {
       NO_PARTNER: '没有可搭配的第二张待处置卡',
       NO_DISCARD: '当前不需要弃牌',
       DISCARD_PENDING: '请先确认弃置或点「继续处置」',
+      NO_HEAL: '手里没有资源补位',
+      NO_WINE: '手里没有加急交办',
       BAD_COUNT: '弃牌张数不符，请按提示选够',
       BAD_CARD: '选中的牌已不在手牌里，请重新选择',
       DELAY_TAKEN: '该协作者已有同类延时项，换一位',
@@ -385,6 +400,8 @@ function render(s) {
   const pendCardName = CARD[pd?.cardType]?.name || '';
   const massNeedName = CARD[massNeed]?.name || '';
   const iHoldMass = myHandCards.some(c => c.type === massNeed);
+  const iHoldHeal = myHandCards.some(c => c.type === 'heal');
+  const iHoldWine = myHandCards.some(c => c.type === 'wine');
   // 驳回窗：一份一窗，问句必须带上「哪张锦囊 / 作用在谁身上 / 连锁第几层」
   const pAffects = pd ? s.seats.find(p => p.id === (pd.affects || pd.targetId)) : null;
   $('pending').hidden = !pd;
@@ -405,7 +422,9 @@ function render(s) {
   if (dockBox && dockBox.classList) dockBox.classList.toggle('lock', !!pd || s.phase !== 'playing');
   $('pending-title').textContent = kind === 'duel' ? UI_TEXT.response.duelTitle
     : kind === 'rebut' ? UI_TEXT.response.rebutTitle
-      : kind === 'mass' ? UI_TEXT.response.massTitle : UI_TEXT.response.title;
+      : kind === 'mass' ? UI_TEXT.response.massTitle
+        : kind === 'harvest' ? UI_TEXT.response.harvestTitle
+          : kind === 'dying' ? UI_TEXT.response.dyingTitle : UI_TEXT.response.title;
   // 窗口换了才解除「已点过一次」：群体核查是连续开窗，中间不经过「无窗口」态，
   // 只靠关闭时复位会让下一扇窗的按钮一直灰着
   const pendKey = pd ? `${pd.kind}:${pd.attackerId}:${pd.targetId}:${pd.endsAt}` : '';
@@ -413,17 +432,31 @@ function render(s) {
     pendingKey = pendKey;
     $('btn-shield-use').disabled = false;
     $('btn-shield-skip').disabled = false;
+    $('btn-dying-wine').disabled = false;
   }
   if (pd) {
     // 两枚按钮复用：文案随窗口类型切换，主次仍靠字数差
     $('btn-shield-use').textContent = kind === 'duel' ? UI_TEXT.response.duelCard
       : kind === 'rebut' ? UI_TEXT.response.rebutUse
-        : kind === 'mass' ? fill(UI_TEXT.response.massUse, { need: massNeedName }) : UI_TEXT.response.use;
+        : kind === 'mass' ? fill(UI_TEXT.response.massUse, { need: massNeedName })
+          : kind === 'dying' ? UI_TEXT.response.dyingUseHeal : UI_TEXT.response.use;
     $('btn-shield-skip').textContent = kind === 'duel' ? UI_TEXT.response.duelYield
       : kind === 'rebut' ? UI_TEXT.response.rebutPass
-        : kind === 'mass' ? UI_TEXT.response.massSkip : UI_TEXT.response.skip;
+        : kind === 'mass' ? UI_TEXT.response.massSkip
+          : kind === 'dying' ? UI_TEXT.response.dyingSkip : UI_TEXT.response.skip;
+    $('btn-dying-wine').textContent = UI_TEXT.response.dyingUseWine;
     let text;
-    if (kind === 'duel') {
+    if (kind === 'harvest') {
+      text = isTarget ? UI_TEXT.response.harvestAsk
+        : fill(UI_TEXT.response.harvestWatching, { t: pTarget?.name || '—' });
+    } else if (kind === 'dying') {
+      if (isTarget) {
+        const hp = pTarget?.hp ?? 0;
+        text = fill(UI_TEXT.response.dyingAsk, { hp: String(hp), need: String(Math.max(1, 1 - hp)) });
+      } else {
+        text = fill(UI_TEXT.response.dyingWatching, { t: pTarget?.name || '—' });
+      }
+    } else if (kind === 'duel') {
       // 正文也按当前轮应战方判定：应战方看到「轮到你应战」，发起方看到等待句，第三人看到旁观句
       text = isDuelResponder
         ? fill(UI_TEXT.response.duelAsk, {})
@@ -438,7 +471,8 @@ function render(s) {
         a: pAttacker?.name || '—', c: pendCardName,
         t: pAffects?.name || pTarget?.name || '—', by: pBy?.name || '有人'
       };
-      if (!pd.canRebut) text = fill(UI_TEXT.response.rebutWait, portion);
+      if (pd.scope === 'harvest' && isTarget) text = UI_TEXT.response.harvestWaitRebut;
+      else if (!pd.canRebut) text = fill(UI_TEXT.response.rebutWait, portion);
       else if (!pd.stack) text = fill(UI_TEXT.response.rebutAsk, portion);
       // 奇数层 = 这份当前被抵消，提示「打一张翻回来」；偶数层 = 已被人翻回生效，提示「可再驳回」
       else text = fill(pd.stack % 2 ? UI_TEXT.response.rebutChainNegated : UI_TEXT.response.rebutChainRestored, portion);
@@ -464,17 +498,41 @@ function render(s) {
   } else {
     $('pending-text').textContent = '';
   }
+  // 资源统筹公共牌池：所有人都能看到剩余牌；只有当前选牌者能点选，其他人的按钮置灰
+  const pool = s.harvest?.pool || [];
+  const harvestRow = $('harvest-row');
+  const canPick = !!pd && pd.kind === 'harvest' && isTarget;
+  harvestRow.hidden = !pd || !pool.length;
+  if (pd && pool.length) {
+    harvestRow.innerHTML = pool.map(c =>
+      `<button class="btn" data-pool="${esc(c.id)}"${canPick ? '' : ' disabled'}>${esc(poolCardName(c))}</button>`).join('');
+    harvestRow.querySelectorAll('[data-pool]').forEach(btn => {
+      btn.onclick = () => {
+        if (!canPick) return;
+        sendRespond({ action: 'pick', cardId: btn.dataset.pool }, btn);
+      };
+    });
+  } else {
+    harvestRow.innerHTML = '';
+  }
   // 只有能被受理的人看得到按钮：兜底→目标；探讨→当前轮应战方；群体核查→被轮到的目标；
   // 驳回→服务端按人群判据算好的 canRebut（前端不再自己推断谁能驳回）
   const canAnswer = kind === 'shield' ? isTarget
     : kind === 'duel' ? isDuelResponder
       : kind === 'mass' ? isTarget
-        : kind === 'rebut' ? !!pd.canRebut : false;
-  $('btn-shield-use').hidden = !canAnswer;
+        : kind === 'rebut' ? !!pd.canRebut
+          : kind === 'dying' ? isTarget : false;
+  const dyingAnswer = !!pd && kind === 'dying' && canAnswer;
+  $('btn-shield-use').hidden = !canAnswer || (dyingAnswer && !iHoldHeal);
+  $('btn-dying-wine').hidden = !dyingAnswer || !iHoldWine;
   $('btn-shield-skip').hidden = !canAnswer;
   // 手牌没有对应牌时主按钮不可点：服务端同样会拒，前端只做可达性提示
   if (pd && kind === 'duel') $('btn-shield-use').disabled = !iHoldPush;
   if (pd && kind === 'mass') $('btn-shield-use').disabled = !iHoldMass;
+  if (dyingAnswer) {
+    $('btn-shield-use').disabled = !iHoldHeal;
+    $('btn-dying-wine').disabled = !iHoldWine;
+  }
   tickPendingCountdown();
 
   const dm = ROLES[s.you?.duty] || { name: '—', note: '常驻：待分配' };
@@ -911,21 +969,25 @@ $('btn-return').onclick = async () => {
   if (!ok) btn.disabled = false;
 };
 // 三类窗口的响应：按钮自带的一枚会提交，代码里不存在任何自动调用；点后禁用，失败恢复
-async function sendRespond(body) {
-  const primary = body.use === true || body.action === 'card' || body.action === 'rebut';
-  const btn = primary ? $('btn-shield-use') : $('btn-shield-skip');
-  btn.disabled = true;
+async function sendRespond(body, btn) {
+  const primary = body.use === true || body.action === 'card' || body.action === 'rebut'
+    || (body.action === 'use' && body.cardType === 'heal');
+  const target = btn || (body.action === 'use' && body.cardType === 'wine' ? $('btn-dying-wine')
+    : primary ? $('btn-shield-use') : $('btn-shield-skip'));
+  target.disabled = true;
   const ok = await act({ type: 'respond', ...body });
-  if (!ok) btn.disabled = false;
+  if (!ok) target.disabled = false;
 }
 // 同一对按钮按窗口类型换语义：兜底 / 应战 / 驳回
 function respondShape(primary) {
   const k = state?.pending?.kind || 'shield';
   if (k === 'duel') return { action: primary ? 'card' : 'yield' };
   if (k === 'rebut') return { action: primary ? 'rebut' : 'pass' };
+  if (k === 'dying') return primary ? { action: 'use', cardType: 'heal' } : { action: 'pass' };
   return { use: primary };
 }
 $('btn-shield-use').onclick = () => sendRespond(respondShape(true));
+$('btn-dying-wine').onclick = () => sendRespond({ action: 'use', cardType: 'wine' });
 $('btn-shield-skip').onclick = () => sendRespond(respondShape(false));
 $('btn-resume').onclick = async () => {
   if (!state?.discard) return;

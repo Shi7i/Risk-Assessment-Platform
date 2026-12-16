@@ -68,9 +68,20 @@ async function playToOver(s, A, B, batch) {
     // 目标手里有兜底时结算会挂起 10 秒：黑盒推进统一按「放弃 / 认输 / 不处理」响应，让顺位继续走
     if (snap.pending) {
       const pd = snap.pending;
+      if (pd.kind === 'harvest') {
+        const cardId = snap.harvest?.pool?.[0]?.id;
+        if (cardId) {
+          for (const who of [A, B]) {
+            if ((await act(s, who, batch, { type: 'respond', action: 'pick', cardId })).status === 200) break;
+          }
+        }
+        snap = (await state(s, A, batch)).json.state;
+        continue;
+      }
       const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
         : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-          : { type: 'respond', use: false };
+          : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+            : { type: 'respond', use: false };
       for (const who of [A, B]) {
         if ((await act(s, who, batch, body)).status === 200) break;
       }

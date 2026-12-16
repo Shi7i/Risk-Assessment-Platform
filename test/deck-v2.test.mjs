@@ -75,9 +75,18 @@ async function makeRoom(names, duties = []) {
 async function settleAny(room, s) {
   const pd = s?.pending;
   if (!pd) return false;
+  if (pd.kind === 'harvest') {
+    const cardId = s.harvest?.pool?.[0]?.id;
+    if (!cardId) return false;
+    for (const p of room.players) {
+      if ((await act(p, room.batch, { type: 'respond', action: 'pick', cardId })).status === 200) return true;
+    }
+    return false;
+  }
   const body = pd.kind === 'duel' ? { type: 'respond', action: 'yield' }
     : pd.kind === 'rebut' ? { type: 'respond', action: 'pass' }
-      : { type: 'respond', use: false };
+      : pd.kind === 'dying' ? { type: 'respond', action: 'pass' }
+        : { type: 'respond', use: false };
   for (const p of room.players) {
     if ((await act(p, room.batch, body)).status === 200) return true;
   }
