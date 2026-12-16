@@ -77,6 +77,17 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
   const s0 = await state(a, b);
   check('T1 登记意向写入本人状态', s0.you.dutyChoice === 'design');
   check('T1 他人意向全体可见', s0.seats.find(p => p.id === c.playerId).dutyChoice === 'admin');
+  const clearedLog = await act(a, b, { type: 'clear_log' });
+  const sc = await state(a, b);
+  check('T1 大厅可清空最近动态', clearedLog.status === 200 && sc.log.length === 0);
+  const renamed = await act(a, b, { type: 'rename_self', name: '甲改' });
+  const sr = await state(a, b);
+  check('T1 大厅可改本人工位名',
+    renamed.status === 200 && sr.seats.find(p => p.id === a.playerId).name === '甲改'
+    && sr.log.some(l => l.text.includes('工位名改为「甲改」')),
+    `status=${renamed.status}/${renamed.json?.error} name=${sr.seats.find(p => p.id === a.playerId).name}`);
+  const badName = await act(a, b, { type: 'rename_self', name: '   ' });
+  check('T1 空白工位名被拒', badName.status === 400 && badName.json.error === 'BAD_NAME');
   const changed = await act(a, b, { type: 'set_duty', duty: 'manager' });
   check('T1 大厅可改意向', changed.status === 200 && (await state(a, b)).you.dutyChoice === 'manager');
   const bad = await act(a, b, { type: 'set_duty', duty: 'nope' });
@@ -90,6 +101,8 @@ if (!health || !health.ok) { console.error('服务未启动：' + BASE); process
     && s1.seats.find(p => p.id === c.playerId).duty === 'admin');
   const late = await act(a, b, { type: 'set_duty', duty: 'design' });
   check('T1 评审中不可改意向', late.status === 409 && late.json.error === 'PHASE_MISMATCH');
+  const lateRename = await act(a, b, { type: 'rename_self', name: '甲再改' });
+  check('T1 评审中不可改工位名', lateRename.status === 409 && lateRename.json.error === 'PHASE_MISMATCH');
   check('T1 自选后状态下发无身份字段', s1.seats.every(p => !Object.prototype.hasOwnProperty.call(p, 'role'))
     && !Object.prototype.hasOwnProperty.call(s1.you, 'role'));
 }

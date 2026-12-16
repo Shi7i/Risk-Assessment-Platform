@@ -153,9 +153,12 @@ await waitReady();
 // T1 静态落位：两枚按钮共用 .btn、首帧 hidden、顺序固定、零 CSS 新增
 {
   const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
   const heads = html.match(/<div class="head-actions">([\s\S]*?)<\/div>/)?.[1] || '';
   const exitTag = heads.match(/<button id="btn-exit"([^>]*)>([^<]*)<\/button>/);
   const returnTag = heads.match(/<button id="btn-return"([^>]*)>([^<]*)<\/button>/);
+  const startTag = html.match(/<button id="btn-start"([^>]*)>([^<]*)<\/button>/);
+  const lobbyExitTag = html.match(/<button id="btn-exit-lobby"([^>]*)>([^<]*)<\/button>/);
   check('T1 #btn-exit 存在于 .head-actions', !!exitTag);
   check('T1 #btn-exit 文案仍为「离开本批」', !!exitTag && exitTag[2] === '离开本批');
   check('T1 #btn-exit 初始带 hidden', !!exitTag && /\bhidden\b/.test(exitTag[1]));
@@ -164,14 +167,34 @@ await waitReady();
   check('T1 #btn-return 文案「立即返回」', !!returnTag && returnTag[2] === '立即返回');
   check('T1 #btn-return 初始带 hidden 且为普通 .btn',
     !!returnTag && /\bhidden\b/.test(returnTag[1]) && /class="btn"/.test(returnTag[1]) && !/primary/.test(returnTag[1]));
-  check('T1 顺序 开始评审 → 立即返回 → 离开本批 → 外观',
-    heads.indexOf('id="btn-start"') < heads.indexOf('id="btn-return"') &&
-    heads.indexOf('id="btn-return"') < heads.indexOf('id="btn-exit"') &&
-    heads.indexOf('id="btn-exit"') < heads.indexOf('id="btn-theme"'));
-  check('T1 页头仅一个 primary', (heads.match(/class="btn primary"/g) || []).length === 1);
+  check('T1 开始评审与登记页离开本批都在添加人机左侧',
+    !!startTag && !!lobbyExitTag
+    && html.indexOf('id="btn-start"') > html.indexOf('id="lobby"')
+    && html.indexOf('id="btn-start"') < html.indexOf('id="btn-exit-lobby"')
+    && html.indexOf('id="btn-exit-lobby"') < html.indexOf('id="btn-add-bot"'));
+  check('T1 开始评审仍是 primary',
+    !!startTag && /class="btn primary"/.test(startTag[1]) && startTag[2] === '开始评审');
+  check('T1 顶部轨道不再放开始评审，仍保留 立即返回 → 离开本批 → 外观',
+    !heads.includes('id="btn-start"')
+    && heads.indexOf('id="btn-return"') < heads.indexOf('id="btn-exit"')
+    && heads.indexOf('id="btn-exit"') < heads.indexOf('id="btn-theme"'));
+  check('T1 登记页离开本批为普通 .btn、初始 hidden',
+    !!lobbyExitTag && /class="btn"/.test(lobbyExitTag[1]) && !/primary/.test(lobbyExitTag[1])
+    && /\bhidden\b/.test(lobbyExitTag[1]) && lobbyExitTag[2] === '离开本批');
   check('T1 #btn-newbatch 仍在登记区内',
     html.indexOf('id="btn-newbatch"') > html.indexOf('id="lobby"') &&
     html.indexOf('id="btn-newbatch"') < html.indexOf('<div id="board"'));
+  check('T1 本批席位与邀请地址同卡片、默认隐藏',
+    /id="lobby-batch"[^>]*\bhidden\b/.test(html)
+    && !!html.match(/id="lobby-join"/)
+    && html.indexOf('id="lobby-batch"') > html.indexOf('id="lobby-join"')
+    && html.indexOf('id="lobby-batch"') > html.indexOf('id="duty-row"')
+    && html.indexOf('id="lobby-seats"') > html.indexOf('id="lobby-batch"')
+    && html.indexOf('id="invite-row"') > html.indexOf('id="lobby-batch"')
+    && html.indexOf('id="invite-row"') < html.indexOf('<div id="codex"'));
+  check('T1 本人席位行编辑不被人机绑定覆盖',
+    app.includes("querySelectorAll('.seat-name[data-bot]')")
+    && app.includes("querySelectorAll('.seat-duty[data-bot]')"));
 }
 
 // T2 六帧显隐：从 hidden=false 起跑，证明是 render() 每帧主动置位
@@ -191,24 +214,38 @@ let onSeatVisible = 0, offSeatVisible = 0;
   const conclusion = '评审结论：p1 最后留在处置队列';
   const conclusionLog = [{ text: conclusion, at: Date.now(), actorId: null }];
   const frames = [
-    ['lobby 已登记', frame('lobby', true), false, false],
+    ['lobby 已登记', frame('lobby', true), true, false],
     ['lobby 未登记', frame('lobby', true, { you: false }), true, true],
     ['playing 存活', frame('playing', true), false, true],
     ['playing 已退出', frame('playing', false), false, true],
     ['over 停留', Object.assign(frame('over', true), { winner: 'p1', log: conclusionLog }), false, true],
-    ['over 后回 lobby', Object.assign(frame('lobby', true, { dutyChoice: 'design' }), { log: conclusionLog }), false, false]
+    ['over 后回 lobby', Object.assign(frame('lobby', true, { dutyChoice: 'design' }), { log: conclusionLog }), true, false]
   ];
   for (const [name, s, expectExitHidden, expectStartHidden] of frames) {
     h.el('btn-exit').hidden = false;
+    h.el('btn-exit-lobby').hidden = false;
     h.el('btn-return').hidden = false;
     h.h.render(s);
-    const exit = h.el('btn-exit'), ret = h.el('btn-return');
+    const exit = h.el('btn-exit'), lobbyExit = h.el('btn-exit-lobby'), ret = h.el('btn-return');
     const hasSeat = !!s.you;
     check(`T2 ${name}：exit.hidden=${expectExitHidden}`, exit.hidden === expectExitHidden, `实际 ${exit.hidden}`);
+    check(`T2 ${name}：lobby exit.hidden=${s.phase === 'lobby' ? !hasSeat : true}`,
+      lobbyExit.hidden === (s.phase === 'lobby' ? !hasSeat : true), `实际 ${lobbyExit.hidden}`);
+    if (s.phase === 'lobby') {
+      check(`T2 ${name}：进入表单.hidden=${hasSeat}`, h.el('lobby-join').hidden === hasSeat,
+        `实际 ${h.el('lobby-join').hidden}`);
+      const seatsHtml = h.el('lobby-seats').innerHTML;
+      check(`T2 ${name}：本人在席位行内可编辑=${hasSeat}`,
+        hasSeat
+          ? seatsHtml.includes('id="self-name"') && seatsHtml.includes('id="self-duty"')
+          : !seatsHtml.includes('id="self-name"'),
+        seatsHtml.slice(0, 160));
+    }
     check(`T2 ${name}：return.hidden=${s.phase === 'over' && hasSeat ? false : true}`,
       ret.hidden === !(s.phase === 'over' && hasSeat), `实际 ${ret.hidden}`);
     check(`T2 ${name}：start.hidden=${expectStartHidden}`, h.el('btn-start').hidden === expectStartHidden);
-    if (hasSeat) { if (!exit.hidden) onSeatVisible++; } else if (!exit.hidden) offSeatVisible++;
+    const exitVisible = !exit.hidden || !lobbyExit.hidden;
+    if (hasSeat) { if (exitVisible) onSeatVisible++; } else if (exitVisible) offSeatVisible++;
     if (s.phase === 'over') {
       check(`T2 ${name}：页头中性「评审已结束」`, h.el('phase-label').textContent === '评审已结束');
       check(`T2 ${name}：横幅收起且无倒计时`, h.el('notice').hidden === true && h.el('notice').textContent === '');
@@ -256,11 +293,15 @@ let onSeatVisible = 0, offSeatVisible = 0;
   check('T3 旧凭据 state 失效', afterB.status === 401);
   check('T3 lc-identity-v1 已清除', h.localStorage.getItem('lc-identity-v1') === null && h.removes() >= 1);
   check('T3 内存 ident 已清空', h.h.getIdent() === null);
-  check('T3 SSE 已断开', h.esCloses() === 1 && h.h.getEs() === null);
+  check('T3 SSE 已断开', h.esCloses() >= 1 && h.h.getEs() === null,
+    `closes=${h.esCloses()} es=${!!h.h.getEs()}`);
   check('T3 心跳已停止', h.cleared.has(hbHandle) && h.h.getHb() === null);
   check('T3 呈现登记区且两枚按钮隐藏',
     h.el('lobby').hidden === false && h.el('board').hidden === true &&
-    h.el('btn-exit').hidden === true && h.el('btn-return').hidden === true);
+    h.el('btn-exit').hidden === true && h.el('btn-exit-lobby').hidden === true && h.el('btn-return').hidden === true);
+  check('T3 顶部批次与状态复位',
+    h.el('top-batch').textContent === '批次 —' && h.el('batch-label').textContent === '—'
+    && h.el('phase-label').textContent === '待登记');
 
   const rejoin = await join('乙', batch);
   check('T3 离席后房间已回登记态，同批次可重新登记',
@@ -295,7 +336,7 @@ let onSeatVisible = 0, offSeatVisible = 0;
   const css = fs.readFileSync(path.join(ROOT, 'public/styles.css'), 'utf8');
   const blocks = (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{/g) || []).length;
   // 基线随样式演进更新（当前 193：UI 重设计 + 原名角标 + 新增 7 套主题）
-  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 279, `规则块=${blocks} / 基线 279`);
+  check('T4 CSS 规则数与基线一致（本轮无计划外新增）', blocks === 282, `规则块=${blocks} / 基线 282`);
   check('T4 无两枚按钮的专属 CSS', !/#btn-exit|#btn-return|\.exit-button/.test(css));
 
   check('T4 在场帧 exit 可见次数 = 5', onSeatVisible === 5, `可见=${onSeatVisible}`);

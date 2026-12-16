@@ -56,15 +56,13 @@
 <div id="app" class="app">
   <div class="frame">
     <div class="shell">
-      <!-- 顶部状态轨：批次 / 阶段 / 顺位 / 视图切换 / 操作 -->
+      <!-- 顶部状态轨：批次 / 阶段 / 视图切换 / 操作 -->
       <div class="rail">
         <div class="seg"><span class="k">批次</span><span class="v mono" id="top-batch">批次 —</span></div>
         <div class="seg"><span class="chip" id="phase-chip"><span id="phase-label">待登记</span></span></div>
-        <div class="seg"><span class="k">当前顺位</span><span class="v" id="turn-label">—</span></div>
-        <div class="seg"><span class="k">协作者</span><span class="v" id="top-name">未登记</span></div>
         <div class="seg grow"></div>
         <div class="seg"><nav class="navmini"><a href="#" class="active" id="nav-board">迭代风险评审</a><a href="#" id="nav-codex">卡牌图鉴</a></nav></div>
-        <div class="seg"><div class="head-actions"><button id="btn-start" class="btn primary" hidden>开始评审</button><button id="btn-return" class="btn" hidden>立即返回</button><button id="btn-exit" class="btn" hidden>离开本批</button><button id="btn-theme" class="btn" title="切换界面外观">外观：浅色</button></div></div>
+        <div class="seg"><div class="head-actions"><button id="btn-return" class="btn" hidden>立即返回</button><button id="btn-exit" class="btn" hidden>离开本批</button><button id="btn-theme" class="btn" title="切换界面外观">外观：浅色</button></div></div>
       </div>
 
       <div id="notice" class="notice" hidden></div>
@@ -73,23 +71,25 @@
         <div class="main">
           <div id="lobby" class="join">
             <div class="pane">
-              <h3>进入处置队列</h3>
-              <p class="lead">填写工位名后进入批次；同批次内按登记顺序安排顺位。当前批次 <b id="batch-label">—</b></p>
-              <div class="join-row">
-                <label class="field">工位名 <input id="input-name" maxlength="24" autocomplete="off" placeholder="例如：工位 A-07"></label>
-                <label class="field">批次号 <input id="input-batch" maxlength="6" autocomplete="off" placeholder="WB312"></label>
-                <button id="btn-enter" class="btn primary">进入</button>
+              <div id="lobby-join">
+                <h3>进入处置队列</h3>
+                <p class="lead">填写工位名后进入批次；同批次内按登记顺序安排顺位。当前批次 <b id="batch-label">—</b></p>
+                <div class="join-row">
+                  <label class="field">工位名 <input id="input-name" maxlength="24" autocomplete="off" placeholder="例如：工位 A-07"></label>
+                  <label class="field">批次号 <input id="input-batch" maxlength="6" autocomplete="off" placeholder="WB312"></label>
+                  <button id="btn-enter" class="btn primary">进入</button>
+                </div>
+                <div class="join-row join-duty" id="duty-row">
+                  <label class="field">工位职能意向 <select id="input-duty"><option value="">由批次安排</option></select></label>
+                  <span class="duty-hint" id="duty-hint">可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。</span>
+                </div>
               </div>
-              <div class="join-row join-duty" id="duty-row">
-                <label class="field">工位职能意向 <select id="input-duty"><option value="">由批次安排</option></select></label>
-                <span class="duty-hint" id="duty-hint">可自行登记意向；重复意向按登记先后安排，未选或撞车的由批次补齐。</span>
+              <div id="lobby-batch" hidden>
+                <div class="pane-h"><h3>本批席位</h3><div class="head-actions"><button id="btn-start" class="btn primary" hidden>开始评审</button><button id="btn-exit-lobby" class="btn" hidden>离开本批</button><button id="btn-add-bot" class="btn" hidden>添加人机</button></div></div>
+                <p class="lead">重复意向按登记先后安排，未选或撞车的由批次补齐。</p>
+                <div class="seats" id="lobby-seats"><div class="seat empty"><span class="vac">暂无协作者登记</span></div></div>
+                <div class="join-sub" id="invite-row"><span id="invite-text">邀请地址复制给同一局域网的协作者</span> <button id="btn-copy" class="btn">复制邀请地址</button> <button id="btn-newbatch" class="btn">换一批次</button></div>
               </div>
-              <div class="join-sub"><span id="invite-text">邀请地址复制给同一局域网的协作者</span> <button id="btn-copy" class="btn">复制邀请地址</button> <button id="btn-newbatch" class="btn">换一批次</button></div>
-            </div>
-            <div class="pane">
-              <div class="pane-h"><h3>本批席位</h3><button id="btn-add-bot" class="btn" hidden>添加人机</button></div>
-              <p class="lead">重复意向按登记先后安排，未选或撞车的由批次补齐。</p>
-              <div class="seats" id="lobby-seats"><div class="seat empty"><span class="vac">暂无协作者登记</span></div></div>
             </div>
           </div>
 
@@ -174,7 +174,10 @@
 
         <div class="resizer" id="resizer" title="拖拽调整右侧栏宽度"></div>
         <aside class="rightbar" id="rightbar" data-chat="closed">
-          <div class="rblock rblock-half"><h3>最近动态</h3><div id="activity" class="activity"></div></div>
+          <div class="rblock rblock-half">
+            <div class="rblock-h"><h3>最近动态</h3><button id="btn-clear-log" class="btn" disabled>清空</button></div>
+            <div id="activity" class="activity"></div>
+          </div>
           <div class="rblock rblock-half rblock-chat">
             <div class="chat-fold" id="chat-fold"><b>协作聊天</b><span id="chat-fold-hint">点击展开</span></div>
             <h3>协作聊天</h3>

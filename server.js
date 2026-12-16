@@ -1248,6 +1248,14 @@ function applyIntent(room, p, intent) {
     return { status: 200, ok: true };
   }
 
+  // 清空最近动态：房间级操作，在册协作者均可清；之后的新动态照常记录
+  if (type === 'clear_log') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    room.log = [];
+    broadcast(room);
+    return { status: 200, ok: true };
+  }
+
   // 人机席位管理：仅大厅、仅房主；手动添加、改名、选职位、移除
   if (type === 'add_bot') {
     if (!p) return { status: 401, error: 'UNAUTHORIZED' };
@@ -1311,6 +1319,21 @@ function applyIntent(room, p, intent) {
       log(room, want
         ? `${p.name} 将工位职能意向登记为「${dutyName(want)}」`
         : `${p.name} 的工位职能意向改为由批次安排`, p.id);
+      broadcast(room);
+    }
+    return { status: 200, ok: true };
+  }
+
+  // 本人工位名：仅大厅可改；改名后席位、动态与前端身份缓存同步更新
+  if (type === 'rename_self') {
+    if (!p) return { status: 401, error: 'UNAUTHORIZED' };
+    if (room.phase !== 'lobby') return { status: 409, error: 'PHASE_MISMATCH' };
+    const name = String(intent.name ?? '').trim();
+    if (!name || name.length > 24) return { status: 400, error: 'BAD_NAME' };
+    if (p.name !== name) {
+      const old = p.name;
+      p.name = name;
+      log(room, `${old} 将工位名改为「${name}」`, p.id);
       broadcast(room);
     }
     return { status: 200, ok: true };

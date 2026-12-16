@@ -262,6 +262,17 @@ function authHeaders(json) {
   return h;
 }
 
+// 地址栏与当前批次保持同步：进入后写上 ?batch=，离开后移除；不触发页面重载
+function syncBatchUrl(batchId) {
+  if (typeof history === 'undefined' || !history.replaceState) return;
+  const url = new URL(location.href);
+  if (batchId) url.searchParams.set('batch', batchId);
+  else url.searchParams.delete('batch');
+  const nextSearch = url.searchParams.toString();
+  if (nextSearch === new URLSearchParams(location.search).toString()) return;
+  history.replaceState(null, '', url.pathname + (nextSearch ? '?' + nextSearch : '') + url.hash);
+}
+
 async function act(body) {
   const r = await fetch(api('act'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
@@ -320,12 +331,14 @@ function fill(tpl, map) {
 function render(s) {
   state = s;
   stateRecvAt = Date.now();
+  if (s.batchId) syncBatchUrl(s.batchId);
   $('top-batch').textContent = '批次 ' + s.batchId;
-  $('top-name').textContent = ident.name;
   $('batch-label').textContent = s.batchId;
   const mySeat = s.seats.find(p => p.id === s.you?.id);
-  // 在册即见出口；lobby 分支会提前 return，所以判据放在分支前，三阶段共用一处
-  $('btn-exit').hidden = !mySeat;
+  if ($('btn-clear-log')) $('btn-clear-log').disabled = !s.you;
+  // 登记页的出口在席位面板内；顶部轨道只保留非登记阶段的出口，避免同名按钮并存
+  $('btn-exit').hidden = !mySeat || s.phase === 'lobby';
+  if ($('btn-exit-lobby')) $('btn-exit-lobby').hidden = !(mySeat && s.phase === 'lobby');
   // 停留期的跳过入口：只由服务端 over 帧驱动，前端不本地切阶段
   const inHold = s.phase === 'over' && !!mySeat;
   $('btn-return').hidden = !inHold;
@@ -339,7 +352,6 @@ function render(s) {
     chip.classList.toggle('run', s.phase === 'playing');
     chip.classList.toggle('hold', s.phase === 'over');
   }
-  $('turn-label').textContent = s.seats[s.turnIndex]?.name || '—';
   // 顺位横幅：当前顺位强锚点，数据全部来自服务端帧，前端不推算、不推进
   const banner = $('turn-banner');
   if (banner) {
@@ -365,6 +377,9 @@ function render(s) {
     if (!$('input-batch').value.trim()) $('input-batch').value = s.batchId;
     $('input-duty').disabled = false;
     $('input-duty').value = s.you?.dutyChoice || '';
+    // 未进入批次时只显示登记表单；进入后收起表单，展开席位与邀请入口
+    if ($('lobby-join')) $('lobby-join').hidden = !!mySeat;
+    if ($('lobby-batch')) $('lobby-batch').hidden = !mySeat;
     $('btn-start').hidden = !(s.seats[0]?.id === s.you?.id && s.seats.length >= 2);
     $('btn-end').hidden = true;
     const addBotBtn = $('btn-add-bot');
@@ -759,13 +774,16 @@ function renderPlayers(s) {
   if (seatsBox) {
     const isHost = (s.hostId || s.seats[0]?.id) === s.you?.id;
     const inLobby = s.phase === 'lobby';
+    const dutyOpts = selected => '<option value="">由批次安排</option>' +
+      Object.entries(ROLES).map(([k, v]) =>
+        `<option value="${esc(k)}"${selected === k ? ' selected' : ''}>${esc(v.name || k)}</option>`).join('');
     seatsBox.innerHTML = s.seats.map((p, i) => {
       const no = String(i + 1).padStart(2, '0');
+      if (inLobby && p.id === s.you?.id) {
+        return `<div class="seat me"><span class="av">${no}</span><input id="self-name" class="seat-name" maxlength="24" value="${esc(p.name)}" aria-label="我的工位名"><select id="self-duty" class="seat-duty" aria-label="我的工位职能意向">${dutyOpts(p.dutyChoice)}</select></div>`;
+      }
       if (p.bot && inLobby && isHost) {
-        const opts = '<option value="">由批次安排</option>' +
-          Object.entries(ROLES).map(([k, v]) =>
-            `<option value="${esc(k)}"${p.dutyChoice === k ? ' selected' : ''}>${esc(v.name || k)}</option>`).join('');
-        return `<div class="seat bot"><span class="av">${no}</span><input class="seat-name" data-bot="${esc(p.id)}" data-orig="${esc(p.name)}" maxlength="24" value="${esc(p.name)}" aria-label="人机名称"><select class="seat-duty" data-bot="${esc(p.id)}" aria-label="人机职位">${opts}</select><button class="btn seat-del" data-bot="${esc(p.id)}">移除</button></div>`;
+        return `<div class="seat bot"><span class="av">${no}</span><input class="seat-name" data-bot="${esc(p.id)}" data-orig="${esc(p.name)}" maxlength="24" value="${esc(p.name)}" aria-label="人机名称"><select class="seat-duty" data-bot="${esc(p.id)}" aria-label="人机职位">${dutyOpts(p.dutyChoice)}</select><button class="btn seat-del" data-bot="${esc(p.id)}">移除</button></div>`;
       }
       const tags = [
         p.bot ? `<span class="host">${esc(botBadge)}</span>` : '',
@@ -773,7 +791,11 @@ function renderPlayers(s) {
       ].join('');
       return `<div class="seat"><span class="av">${no}</span><b>${esc(p.name)}</b>${tags ? `<span class="tags">${tags}</span>` : ''}</div>`;
     }).join('') || '<div class="seat empty"><span class="vac">暂无协作者登记</span></div>';
-    seatsBox.querySelectorAll('.seat-name').forEach(inp => {
+    const selfName = seatsBox.querySelector('#self-name');
+    if (selfName) selfName.onchange = () => saveSelfName(selfName);
+    const selfDuty = seatsBox.querySelector('#self-duty');
+    if (selfDuty) selfDuty.onchange = () => saveSelfDuty(selfDuty);
+    seatsBox.querySelectorAll('.seat-name[data-bot]').forEach(inp => {
       inp.onchange = async () => {
         const v = inp.value.trim();
         if (!v) { inp.value = inp.dataset.orig; return; }
@@ -781,13 +803,13 @@ function renderPlayers(s) {
         if (!ok) inp.value = inp.dataset.orig;
       };
     });
-    seatsBox.querySelectorAll('.seat-duty').forEach(sel => {
+    seatsBox.querySelectorAll('.seat-duty[data-bot]').forEach(sel => {
       sel.onchange = async () => {
         const ok = await act({ type: 'set_bot_duty', botId: sel.dataset.bot, duty: sel.value || null });
         if (!ok && state) renderPlayers(state);
       };
     });
-    seatsBox.querySelectorAll('.seat-del').forEach(btn => {
+    seatsBox.querySelectorAll('.seat-del[data-bot]').forEach(btn => {
       btn.onclick = () => act({ type: 'remove_bot', botId: btn.dataset.bot });
     });
   }
@@ -861,6 +883,12 @@ async function sendChat() {
   else if (typeof box.focus === 'function') box.focus();
 }
 $('btn-chat').onclick = () => sendChat();
+if ($('btn-clear-log')) $('btn-clear-log').onclick = async () => {
+  const btn = $('btn-clear-log');
+  btn.disabled = true;
+  const ok = await act({ type: 'clear_log' });
+  if (!ok) btn.disabled = false;
+};
 $('chat-input').onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 };
@@ -895,6 +923,7 @@ $('btn-enter').onclick = async () => {
   ident = { ...j, name };
   saveIdentity();
   saveName(name);
+  syncBatchUrl(batchId);
   notice('');
   connect();
 };
@@ -905,6 +934,28 @@ $('input-duty').onchange = async () => {
   const ok = await act({ type: 'set_duty', duty: $('input-duty').value || null });
   if (!ok && state) $('input-duty').value = state.you?.dutyChoice || '';
 };
+// 席位行内自助编辑：仅大厅阶段、仅本人；改完即时提交
+async function saveSelfName(input) {
+  if (!ident?.playerId || !ident?.token || state?.phase !== 'lobby') return;
+  const value = input.value.trim();
+  if (!value) { input.value = ident.name || ''; return; }
+  const ok = await act({ type: 'rename_self', name: value });
+  if (ok) {
+    ident = { ...ident, name: value };
+    saveIdentity();
+    saveName(value);
+    $('input-name').value = value;
+  } else if (state) {
+    input.value = state.seats.find(p => p.id === ident.playerId)?.name || ident.name || '';
+  }
+}
+async function saveSelfDuty(select) {
+  if (!ident?.playerId || !ident?.token || state?.phase !== 'lobby') return;
+  const value = select.value || null;
+  const ok = await act({ type: 'set_duty', duty: value });
+  if (ok) { $('input-duty').value = value || ''; }
+  else if (state) select.value = state.you?.dutyChoice || '';
+}
 
 // 换一批次：整页重载到新批次，顺便验证邀请链接的 ?batch= 会自动填入
 $('btn-newbatch').onclick = () => {
@@ -939,8 +990,8 @@ $('btn-copy').onclick = () => {
 $('btn-start').onclick = () => act({ type: 'start' });
 if ($('btn-add-bot')) $('btn-add-bot').onclick = () => act({ type: 'add_bot' });
 $('btn-end').onclick = () => { selected = null; act({ type: 'end_turn' }); };
-// 离开本批：先发意图释放席位，只有受理成功才清本机；失败保留现场，沿用 act() 的提示
-$('btn-exit').onclick = async () => {
+// 离开本批：登记页与顶部轨道共用同一入口；先发意图释放席位，只有受理成功才清本机
+async function leaveBatch() {
   const ok = await act({ type: 'leave' });
   if (!ok) return;
   if (es) { es.close(); es = null; }
@@ -949,17 +1000,31 @@ $('btn-exit').onclick = async () => {
   ident = null;
   state = null;
   selected = null;
+  syncBatchUrl(null);
   notice('');
   $('btn-exit').hidden = true;
+  if ($('btn-exit-lobby')) $('btn-exit-lobby').hidden = true;
+  if ($('btn-clear-log')) $('btn-clear-log').disabled = true;
+  $('top-batch').textContent = '批次 —';
+  $('batch-label').textContent = '—';
+  $('phase-label').textContent = '待登记';
+  const phaseChip = $('phase-chip');
+  if (phaseChip && phaseChip.classList) {
+    phaseChip.classList.remove('run', 'hold');
+  }
   $('btn-return').hidden = true;
   $('btn-return').disabled = false;
   $('btn-start').hidden = true;
   $('btn-end').hidden = true;
+  if ($('lobby-join')) $('lobby-join').hidden = false;
+  if ($('lobby-batch')) $('lobby-batch').hidden = true;
   $('lobby').hidden = false;
   $('board').hidden = true;
   if ($('btn-add-bot')) $('btn-add-bot').hidden = true;
   if ($('lobby-seats')) $('lobby-seats').innerHTML = '<div class="seat empty"><span class="vac">暂无协作者登记</span></div>';
-};
+}
+$('btn-exit').onclick = leaveBatch;
+if ($('btn-exit-lobby')) $('btn-exit-lobby').onclick = leaveBatch;
 
 // 立即返回：跳过 5 秒停留，等服务端广播收敛；不得本地改阶段或藏按钮
 $('btn-return').onclick = async () => {
@@ -1094,6 +1159,7 @@ fetch('/api/config').then(r => r.json()).then(j => {
     $('duty-hint').textContent = UI_TEXT.dutyHint;
     $('btn-end').textContent = UI_TEXT.endTurnLabel;
     $('btn-exit').textContent = UI_TEXT.leaveLabel;
+    if ($('btn-exit-lobby')) $('btn-exit-lobby').textContent = UI_TEXT.leaveLabel;
     $('btn-return').textContent = UI_TEXT.returnNowLabel;
   }
   if (j?.GAME) GAME = j.GAME;
