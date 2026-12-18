@@ -89,6 +89,21 @@ if (!r0 || !r0.ok) { console.error('服务未启动：' + BASE); process.exit(1)
   check('T3 移除人机', rm.status === 200 && s.seats.length === 1 && s.seats.every(p => !p.bot));
 }
 
+// T3b 房主离席后，剩余真人顺延为房主且不被前面的人机占据首位
+{
+  const b = tag();
+  const host = await join('T3b-房主', b);
+  await act(host, { type: 'add_bot' });
+  const other = await join('T3b-协作者', b);
+  await act(host, { type: 'leave' });
+  const s = await state(other);
+  check('T3b 房主离席后顺延给剩余真人并回到首位',
+    s.hostId === other.playerId && s.seats[0]?.id === other.playerId && !s.seats[0]?.bot,
+    `hostId=${s.hostId} first=${s.seats[0]?.id}/${s.seats[0]?.bot}`);
+  const st = await act(other, { type: 'start' });
+  check('T3b 新房主可开始评审', st.status === 200, `${st.status}/${st.json?.error || ''}`);
+}
+
 // T4 权限与目标校验
 {
   const batch = tag();

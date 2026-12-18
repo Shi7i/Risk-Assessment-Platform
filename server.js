@@ -155,6 +155,16 @@ function hostIdOf(room) {
   return null;
 }
 
+// 大厅里把首位真人旋回 seats[0]（保持其余相对环序），避免人机占据房主位
+function seatHostFirst(room) {
+  if (room.phase !== 'lobby') return;
+  const i = room.seats.findIndex(id => {
+    const p = room.players.get(id);
+    return p && !p.bot;
+  });
+  if (i > 0) room.seats = room.seats.slice(i).concat(room.seats.slice(0, i));
+}
+
 function publicState(room, viewerId) {
   const me = room.players.get(viewerId);
   const isMine = !!(me && me.id === room.seats[room.turnIndex]);
@@ -263,6 +273,7 @@ function resetToLobby(room) {
   room.dying = null;
   room.harvest = null;
   room.discard = null;     // 待弃状态不跨局残留
+  seatHostFirst(room);
   const stamp = now();
   for (const p of room.players.values()) {
     p.alive = true;
@@ -1380,6 +1391,7 @@ function applyIntent(room, p, intent) {
     log(room, T.exitNotice.replace(/\{name\}/g, p.name), p.id);
     room.players.delete(p.id);
     room.seats.splice(oldIdx, 1);
+    if (phase === 'lobby') seatHostFirst(room);
     cancelResetTimer(room);
     if (!hostIdOf(room)) {   // 已无真人：即时回收，不等 250ms 巡检
       cancelPending(room);
@@ -1889,6 +1901,7 @@ function reapStaleSeats(room, t = now()) {
   if (!stale.length) return 0;
   for (const p of stale) room.players.delete(p.id);
   room.seats = room.seats.filter(id => room.players.has(id));
+  seatHostFirst(room);
   log(room, `已释放 ${stale.length} 个失联登记`);
   broadcast(room);
   return stale.length;
@@ -1897,6 +1910,13 @@ function reapStaleSeats(room, t = now()) {
 function joinRoom(name, batchId, dutyChoice = null) {
   const id = batchId || randCode();
   let room = rooms.get(id);
+  // 只剩人机的空壳房间直接回收，新进入者拿到干净房间；完全空房保留动态沿用旧日志
+  if (room && !hostIdOf(room) && room.players.size > 0) {
+    cancelPending(room);
+    closeStreams(room);
+    rooms.delete(id);
+    room = null;
+  }
   if (!room) { room = makeRoom(id); rooms.set(id, room); }
   if (room.phase !== 'lobby') return { status: 409, error: 'IN_PROGRESS' };
   if (room.players.size >= G.maxPlayers) reapStaleSeats(room); // 满员时先清失联登记，再判满
@@ -1910,6 +1930,7 @@ function joinRoom(name, batchId, dutyChoice = null) {
   };
   room.players.set(playerId, p);
   room.seats.push(playerId);
+  seatHostFirst(room);
   log(room, `${name} 加入协作`, p.id);
   broadcast(room);
   return { status: 200, body: { batchId: id, playerId, token } };
@@ -2012,7 +2033,13 @@ setInterval(() => {
   for (const room of rooms.values()) {
     if (room.phase === 'lobby') {
       reapStaleSeats(room, t);
-      if (t - room.createdAt > 30 * 60 * 1000 && room.players.size === 0) rooms.delete(room.id);
+      if (!hostIdOf(room) && room.players.size > 0) {
+        cancelPending(room);
+        closeStreams(room);
+        rooms.delete(room.id);
+      } else if (t - room.createdAt > 30 * 60 * 1000 && room.players.size === 0) {
+        rooms.delete(room.id);
+      }
     }
   }
 }, 250).unref();

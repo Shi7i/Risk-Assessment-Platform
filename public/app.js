@@ -380,11 +380,11 @@ function render(s) {
     // 未进入批次时只显示登记表单；进入后收起表单，展开席位与邀请入口
     if ($('lobby-join')) $('lobby-join').hidden = !!mySeat;
     if ($('lobby-batch')) $('lobby-batch').hidden = !mySeat;
-    $('btn-start').hidden = !(s.seats[0]?.id === s.you?.id && s.seats.length >= 2);
+    $('btn-start').hidden = !(s.hostId === s.you?.id && s.seats.length >= 2);
     $('btn-end').hidden = true;
     const addBotBtn = $('btn-add-bot');
     if (addBotBtn) {
-      addBotBtn.hidden = !((s.hostId || s.seats[0]?.id) === s.you?.id);
+      addBotBtn.hidden = s.hostId !== s.you?.id;
       addBotBtn.disabled = s.seats.length >= (GAME.maxPlayers || 6);
     }
     $('invite-text').textContent = '邀请地址：' + location.origin + '/?batch=' + s.batchId;
@@ -772,7 +772,7 @@ function renderPlayers(s) {
   // 登记态右栏席位卡：房主可对人机改名 / 选职位 / 移除
   const seatsBox = $('lobby-seats');
   if (seatsBox) {
-    const isHost = (s.hostId || s.seats[0]?.id) === s.you?.id;
+    const isHost = s.hostId === s.you?.id;
     const inLobby = s.phase === 'lobby';
     const dutyOpts = selected => '<option value="">由批次安排</option>' +
       Object.entries(ROLES).map(([k, v]) =>

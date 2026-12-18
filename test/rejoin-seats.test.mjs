@@ -108,6 +108,19 @@ await waitReady();
   check('T3 两人局成功进入评审中', s2.state?.phase === 'playing', `phase=${s2.state?.phase}`);
 }
 
+// T4 房主失联只剩人机时房间回收，新进入者不继承旧人机、直接成为首位房主
+{
+  const b = 'R4' + Math.random().toString(36).slice(2, 6).toUpperCase();
+  const A = (await join('甲', b)).json;
+  await act(A, b, { type: 'add_bot' });
+  await sleep(2600);
+  const B = (await join('乙', b)).json;
+  const sB = await state(B, b);
+  check('T4 人机空壳房间被回收，新进入者成为首位房主',
+    sB.state?.seats.length === 1 && sB.state?.hostId === B.playerId && !sB.state?.seats[0]?.bot,
+    `seats=${sB.state?.seats.length} host=${sB.state?.hostId} firstBot=${sB.state?.seats[0]?.bot}`);
+}
+
 child.kill();
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} 通过`);
